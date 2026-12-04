@@ -34,6 +34,14 @@ Dashboard financeiro/BI para o laboratório Mattos & Mattos (LabMattos), consumi
 - Rateio de despesas: a lista de contas a pagar traz `categorias` e `centros_de_custo` como listas soltas, sem vínculo nem valor. Título com mais de 1 categoria ou CC busca o detalhe (`GET /financeiro/eventos-financeiros/parcelas/{id}`), cujo `evento.rateio` traz os pares categoria × CC com valores **do evento inteiro** — a parcela é distribuída proporcionalmente (`distribuirParcelaPorRateio` em `rateioDespesas.ts`). Nunca voltar a usar `categorias[0]` para todos os CCs (bug reportado pelo setor em 11/2026: Insumos Físico/Químico aparecendo na Microbiologia).
 - O refresh token **gira a cada renovação** (o anterior morre na hora). Sempre criar o cliente via `getAPI()` de `contaAzulSyncService.ts`, que grava o par novo no banco no momento da renovação. Cliente que renova sem gravar derruba a conexão (`invalid_grant` em tudo) até alguém clicar em "Reconectar Conta Azul" em Configurações.
 
+- Login/autorização OAuth: desde 01/10/2026 é `https://login.contaazul.com/#/oauth/authorize` (o antigo `auth.contaazul.com/login` mostra "Login pages unavailable"). Troca de código e refresh continuam em `auth.contaazul.com/oauth2/token`.
+
+## Unidades (Rio e São Paulo)
+- São Paulo é uma segunda conta do Conta Azul (CNPJ e login próprios), no mesmo sistema. Plano e decisões em `docs/unidade-sao-paulo.md`.
+- Campo `unidade` ("RJ"/"SP", default "RJ") nas tabelas vindas da API; leituras aceitam `?unidade=RJ|SP|TODAS` (padrão RJ). Tokens de SP em `access_token_sp`/`refresh_token_sp`.
+- As duas unidades usam o mesmo app OAuth (o do RJ). As variáveis `CONTA_AZUL_CLIENT_ID_SP`/`_SECRET_SP` da VPS apontavam para um app inválido e foram comentadas no `backend/.env` em 04/12/2026; se forem preenchidas de novo, SP passa a usar esse app.
+- SP não usa CSV da prefeitura; CSV/fiscal, CRM, custeio e destinações do Relatório Anual seguem só RJ.
+
 ## Integração com o CRM (leitura)
 - `GET /api/integracao/crm/faturamento?desde=AAAA-MM-DD` entrega o cadastro do Conta Azul (com `codigo` de grupo) e as NFS-e para a conferência "executado no Allims × faturado" do CRM do Laboratório Mattos & Mattos (`~/projetos/CRM/Projeto_GTS_CRM`, módulo Faturamento). Só leitura.
 - Autenticação própria por token (`CRM_INTEGRACAO_TOKEN` no `backend/.env`), separada do JWT dos usuários; sem a variável a rota responde 503. O mesmo valor fica no CRM como `CA_BI_TOKEN`. Nunca repetir o valor em documentação.

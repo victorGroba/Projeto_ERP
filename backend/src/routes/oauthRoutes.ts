@@ -12,7 +12,12 @@ const prisma = new PrismaClient();
 // (fluxo automático). Em dev pode ser https://contaazul.com (fluxo manual com colar código).
 // O mesmo REDIRECT_URI serve às duas unidades: a unidade viaja no `state`.
 const REDIRECT_URI  = process.env.CONTA_AZUL_REDIRECT_URI || 'https://contaazul.com';
+// Troca de código e renovação de token seguem em auth.contaazul.com/oauth2/token.
 const AUTH_BASE     = 'https://auth.contaazul.com';
+// Tela de login/autorização: desde 01/10/2026 o Conta Azul trocou
+// auth.contaazul.com/login por login.contaazul.com/#/oauth/authorize (changelog
+// oficial). O endereço antigo mostra "Login pages unavailable".
+const AUTHORIZE_URL = 'https://login.contaazul.com/#/oauth/authorize';
 
 // state = "<UNIDADE>.<aleatório>" (ex.: "SP.k3j9x2"). State sem prefixo
 // reconhecido (links gerados antes desta versão) = RJ.
@@ -57,7 +62,7 @@ router.get('/url', authMiddleware, (req: Request, res: Response) => {
         state,
         scope: 'openid profile aws.cognito.signin.user.admin',
     });
-    const url = `${AUTH_BASE}/login?${params.toString()}`;
+    const url = `${AUTHORIZE_URL}?${params.toString()}`;
     // Indica ao frontend se o fluxo é automático (redirect para nosso domínio) ou manual
     const automatico = REDIRECT_URI.includes('/api/oauth/callback');
     res.json({ url, state, automatico, unidade });
