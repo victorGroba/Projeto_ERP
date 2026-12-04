@@ -82,3 +82,24 @@ Estado em 04/12/2026: backend multiunidade em produção, SP conectado e com a p
 - Prints antes/depois (desktop e celular) do seletor e de uma tela em cada unidade, salvos em
   `docs/unidade-sao-paulo-etapa3/`. Banco local é vazio: os prints podem ser com dados vazios.
 - Relatório curto em `docs/unidade-sao-paulo-etapa3-relatorio.md` (arquivos, decisões, dúvidas).
+
+## Etapa 3b — animação de troca de unidade (Lumen)
+
+Pedido do Victor (04/12/2026): ao trocar a unidade no seletor, uma animação **leve, bonita, rápida e sutil**
+que entra na tela toda e depois sai: um avião saindo de um estado para o outro sobre o mapa do Brasil.
+
+- Overlay de tela cheia (fundo translúcido com leve blur sobre o app), mapa do Brasil em traço fino com
+  pontos marcando RJ e SP (posições geográficas aproximadas corretas).
+- Rio → São Paulo e São Paulo → Rio: avião pequeno percorre um arco curto entre os dois pontos, deixando um
+  rastro tracejado que se desenha; o ponto de destino pulsa uma vez e mostra o nome da unidade.
+- Para/de Consolidado: variação coerente (ex.: os dois pontos acendem e uma linha os une; o avião faz o
+  trecho saindo da unidade anterior). Proponha a mais elegante.
+- Duração total ~1,2–1,6 s (entrada, voo, saída). A tela por trás troca de unidade durante a animação, então
+  ao sair o usuário já vê os dados novos. Não deve atrasar nem travar a troca; clique ou Esc encerra na hora.
+- Não animar no carregamento inicial nem ao clicar na unidade que já está ativa.
+- `prefers-reduced-motion`: sem voo (no máximo um fade curto ou nada).
+- SVG inline + CSS/Web Animations; nenhuma biblioteca nova pesada. Contorno do Brasil simplificado (poucos KB).
+- Cores do design system (`--primary`, `--brand-teal`, `--brand-graphite`, superfícies); nenhuma cor nova.
+  Nada de cor de sinal (success/danger) na animação.
+- Pronto quando: build ok; GIF ou sequência de prints (início, meio, fim) de RJ→SP e SP→RJ em
+  `docs/unidade-sao-paulo-etapa3/animacao/`; relatório curto no fim de `docs/unidade-sao-paulo-etapa3-relatorio.md`.

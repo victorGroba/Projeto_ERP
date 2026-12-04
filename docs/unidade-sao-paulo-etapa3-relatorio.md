@@ -55,3 +55,50 @@
 - **Clientes em SP fica quase vazio**: a lista só mostra grupos com faturamento, e o faturamento é do CSV da prefeitura. Isso vem da regra bruto × líquido e é decisão da etapa 2/4, se SP terá faturamento pela API.
 - O texto fixo do topo da tela Clientes ("O fechamento fiscal vem das NFS-e da prefeitura…") não muda por unidade; o aviso logo abaixo explica a situação em SP.
 - `Configurações → comparar com a API` (`/api/audit/comparar`) continua no Rio. Se quiserem auditar SP, dá para passar a unidade selecionada (o backend aceita `?unidade=SP`).
+
+---
+
+# Etapa 3b: animação de troca de unidade (relatório)
+
+04/12/2026. Sem commit e sem deploy. `npm run build` ok.
+
+## Arquivos
+- **Novo** `frontend/src/components/UnidadeVoo.tsx` + `UnidadeVoo.css`: um overlay em portal com SVG inline, animado por um único laço `requestAnimationFrame`. Não usa biblioteca. O contorno do Brasil tem 72 pontos (lon/lat) com projeção equirretangular, gerado na carga do módulo; o componente inteiro tem cerca de 14 KB de fonte.
+- **Alterado** `UnidadeSelector.tsx`: a função `trocar(u)` chama `setUnidade(u)` **antes** de abrir a animação. Clicar na unidade já ativa não faz nada. Com `prefers-reduced-motion` a animação nem é montada; o CSS também esconde o overlay, por garantia.
+
+## Linha do tempo (1,5 s)
+| ms | o quê |
+|---|---|
+| 0–200 | overlay entra (fundo translúcido com blur de 5px) com o Brasil inteiro |
+| 220–640 | a câmera aproxima do Sudeste (2,9×); as bordas são esfumadas por uma máscara radial |
+| 520–1140 | o avião percorre um arco curto curvado para o norte, deixando um rastro tracejado; cresce um pouco no meio do trecho |
+| 1060–1460 | o destino acende e pulsa uma vez; aparece o rótulo "UNIDADE · São Paulo" |
+| 1260–1500 | o overlay sai e já mostra os dados novos por trás |
+
+## Consolidado (proposta)
+O avião sempre cruza entre RJ e SP:
+- **Rumo ao Consolidado:** sai da unidade anterior para a outra. No pouso, o rastro dá lugar a uma linha sólida RJ–SP, os dois pontos pulsam e o rótulo diz "Consolidado".
+- **Saindo do Consolidado:** os dois pontos começam acesos e unidos pela linha. O avião decola da *outra* unidade para a escolhida; a linha se recolhe e a origem apaga.
+
+## Cores
+Só tokens do design system:
+- mapa: `--primary-light` com traço em `--brand-teal`;
+- avião, pontos ativos e linha: `--primary`;
+- pontos inativos: `--brand-graphite`;
+- halo do texto: `--surface`.
+
+Nenhuma cor de sinal.
+
+## Verificação (navegador, dev)
+- Carregamento inicial e clique na unidade ativa não mostram overlay.
+- A unidade já está trocada (no `localStorage` e nas requisições) antes do primeiro quadro.
+- Esc, qualquer tecla ou um clique fecham na hora.
+- Duração real medida: ~1,53 s até o overlay sair do DOM.
+- Com `matchMedia('(prefers-reduced-motion: reduce)')` forçado: troca sem overlay.
+- Fluidez: 59 fps durante o voo, inclusive com a tela remontando por trás; o maior intervalo entre quadros foi de 33 ms.
+- Prints em `docs/unidade-sao-paulo-etapa3/animacao/`: RJ→SP início/meio/fim; SP→RJ meio/fim; SP→Consolidado meio e fim; Consolidado→RJ decolagem e fim.
+
+## Notas
+- Só em dev (`import.meta.env.DEV`), `window.__uvTempo = <ms>` congela a animação num quadro. Foi usado para os prints; em produção não tem efeito.
+- O seletor muda por setas do teclado também. Cada passo dispara um voo curto, e a tecla seguinte encerra o voo anterior na hora.
+- Possíveis ajustes de gosto: zoom (`ZOOM`), altura do arco (`0.45`) e duração (tabela `T` no topo do componente).
