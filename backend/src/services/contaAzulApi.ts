@@ -66,12 +66,7 @@ export class ContaAzulAPI {
             params.append('grant_type', 'refresh_token');
             params.append('refresh_token', this.refreshToken);
 
-            const response = await axios.post(`${this.authURL}/oauth2/token`, params.toString(), {
-                headers: {
-                    'Authorization': `Basic ${basicAuth}`,
-                    'Content-Type': 'application/x-www-form-urlencoded'
-                }
-            });
+            const response = await postTokenComFallback(params, basicAuth);
 
             if (response.data.access_token) {
                 this.accessToken = response.data.access_token;
@@ -305,4 +300,33 @@ export class ContaAzulAPI {
         });
         return this.getWithRetry(`${this.baseURL}/notas-fiscais-servico?${queryParams.toString()}`);
     }
+}
+
+
+// Endpoints de token do Conta Azul. O antigo (auth.contaazul.com/oauth2/token)
+// renova os tokens emitidos antes da troca da tela de login (01/10/2026); a
+// documentação nova manda trocar o código e renovar em api-v2.contaazul.com/oauth/token.
+// Uma recusa (4xx) não consome o código nem gira o refresh token, então tentar
+// o outro endpoint em seguida é seguro.
+export const TOKEN_URL_NOVO = 'https://api-v2.contaazul.com/oauth/token';
+export const TOKEN_URL_ANTIGO = 'https://auth.contaazul.com/oauth2/token';
+
+export async function postTokenComFallback(
+    params: URLSearchParams,
+    basicAuth: string,
+    ordem: string[] = [TOKEN_URL_ANTIGO, TOKEN_URL_NOVO],
+) {
+    const headers = { Authorization: `Basic ${basicAuth}`, 'Content-Type': 'application/x-www-form-urlencoded' };
+    let ultimoErro: any;
+    for (const url of ordem) {
+        try {
+            return await axios.post(url, params.toString(), { headers });
+        } catch (error: any) {
+            ultimoErro = error;
+            const status = error.response?.status;
+            if (!status || status >= 500) throw error; // rede/servidor: não insiste noutro endpoint
+            console.warn(`[ContaAzulAPI] ${url} recusou (${status} ${JSON.stringify(error.response?.data)}); tentando o próximo endpoint.`);
+        }
+    }
+    throw ultimoErro;
 }

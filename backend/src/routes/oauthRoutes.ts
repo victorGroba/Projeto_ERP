@@ -1,5 +1,5 @@
 import { Router, Request, Response } from 'express';
-import axios from 'axios';
+import { postTokenComFallback, TOKEN_URL_ANTIGO, TOKEN_URL_NOVO } from '../services/contaAzulApi';
 import { PrismaClient } from '@prisma/client';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import { chavesToken, credenciaisApp, gravarTokens } from '../services/contaAzulSyncService';
@@ -12,8 +12,6 @@ const prisma = new PrismaClient();
 // (fluxo automático). Em dev pode ser https://contaazul.com (fluxo manual com colar código).
 // O mesmo REDIRECT_URI serve às duas unidades: a unidade viaja no `state`.
 const REDIRECT_URI  = process.env.CONTA_AZUL_REDIRECT_URI || 'https://contaazul.com';
-// Troca de código e renovação de token seguem em auth.contaazul.com/oauth2/token.
-const AUTH_BASE     = 'https://auth.contaazul.com';
 // Tela de login/autorização: desde 01/10/2026 o Conta Azul trocou
 // auth.contaazul.com/login por login.contaazul.com/#/oauth/authorize (changelog
 // oficial). O endereço antigo mostra "Login pages unavailable".
@@ -40,12 +38,8 @@ async function trocarCodePorTokens(code: string, unidade: Unidade): Promise<void
         redirect_uri: REDIRECT_URI,
     });
 
-    const tokenRes = await axios.post(`${AUTH_BASE}/oauth2/token`, params.toString(), {
-        headers: {
-            Authorization: `Basic ${basicAuth}`,
-            'Content-Type': 'application/x-www-form-urlencoded',
-        },
-    });
+    // Código emitido pela tela nova (login.contaazul.com) se troca no endpoint novo.
+    const tokenRes = await postTokenComFallback(params, basicAuth, [TOKEN_URL_NOVO, TOKEN_URL_ANTIGO]);
 
     const { access_token, refresh_token } = tokenRes.data;
     await gravarTokens(unidade, access_token, refresh_token);
