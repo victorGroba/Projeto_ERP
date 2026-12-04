@@ -7,6 +7,8 @@ import { usePrefersReducedMotion } from '../components/softUi';
 import { FilterBar } from '@/components/filter-bar/FilterBar';
 import type { FacetConfig } from '@/components/filter-bar/types';
 import { useGlobalPeriod } from '@/context/GlobalPeriodContext';
+import { useUnidade } from '@/context/UnidadeContext';
+import { AvisoSoRio, TagUnidade } from '@/components/UnidadeSelector';
 import '../components/SoftUI.css';
 import './Clientes.css';
 const fmt = (value: number) => new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(value || 0);
@@ -18,18 +20,18 @@ const fmtMes = (value: string) => new Date(`${value}-01T12:00:00Z`).toLocaleDate
 const fmtMesCurto = (value: string) => new Date(`${value}-01T12:00:00Z`).toLocaleDateString('pt-BR', { month: 'short', timeZone: 'UTC' }).replace('.', '');
 
 interface Cliente {
-    id: string; codigo: string | null; nome: string; nomeEmpresa: string | null; documento: string | null;
+    unidade?: 'RJ' | 'SP'; id: string; codigo: string | null; nome: string; nomeEmpresa: string | null; documento: string | null;
     email: string | null; cidade: string | null; uf: string | null; ativo: boolean;
     faturamento: number; recebido: number; aberto: number; titulos: number; impostos: number;
     faturamentoAnterior: number; titulosAnterior: number; impostosAnterior: number;
 }
 interface Grupo {
-    codigo: string | null; clientes: Cliente[]; faturamento: number; recebido: number; aberto: number; titulos: number;
+    unidade?: 'RJ' | 'SP'; codigo: string | null; clientes: Cliente[]; faturamento: number; recebido: number; aberto: number; titulos: number;
     impostos: number; faturamentoAnterior: number; titulosAnterior: number; impostosAnterior: number;
 }
 interface VisaoClientes {
     atualizadoEm: string | null;
-    fiscal: { mesesImportados: string[]; mesesEsperados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; naoConciliadasNoPeriodo: number; ultimaImportacao: string | null };
+    fiscal: { disponivel?: boolean; unidadesSemFiscal?: string[]; mesesImportados: string[]; mesesEsperados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; naoConciliadasNoPeriodo: number; ultimaImportacao: string | null };
     comparacao: { de: string; ate: string; mesesEsperados: string[]; mesesImportados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; faturamento: number; impostos: number };
     serieMensal: { mes: string | null; mesAnterior: string | null; atual: number | null; anterior: number | null }[];
     resumo: { cadastros: number; grupos: number; semCodigo: number; faturamentoSemCodigo: number; faturamento: number; impostos: number; recebido: number; aberto: number; titulos: number };
@@ -45,7 +47,7 @@ interface ServicoComposicao {
     valorTotal: number; ticketMedio: number; pctDoTotal: number;
 }
 interface ComposicaoServicos {
-    periodo: { de: string; ate: string }; grupo: string | null; notasConsideradas: number;
+    disponivel?: boolean; periodo: { de: string; ate: string }; grupo: string | null; notasConsideradas: number;
     valorTotal: number; coberturaEstruturada: number; servicos: ServicoComposicao[];
 }
 
@@ -71,6 +73,11 @@ interface ImportacaoFiscal {
     qtdNaoConciliadas: number; createdAt: string;
 }
 
+// No Consolidado o mesmo código pode existir no Rio e em SP (grupos distintos,
+// não se fundem): a chave inclui a unidade.
+const chaveGrupo = (grupo: Grupo, index: number) =>
+    `${grupo.unidade || 'RJ'}:${grupo.codigo || grupo.clientes[0]?.id || String(index)}`;
+
 const csvCell = (value: unknown) => {
     const raw = String(value ?? '');
     const safe = /^[=+\-@]/.test(raw) ? `'${raw}` : raw;
@@ -80,6 +87,8 @@ const csvCell = (value: unknown) => {
 export default function Clientes() {
     const reducedMotion = usePrefersReducedMotion();
     const { de, ate, preset, compareDe, compareAte, compareEnabled, applyAll } = useGlobalPeriod();
+    const { unidade } = useUnidade();
+    const consolidado = unidade === 'TODAS';
     const periodo = { de, ate };
     const periodoB = { de: compareDe, ate: compareAte };
     const [grupoFiltro, setGrupoFiltro] = useState<string[]>([]);
@@ -176,7 +185,7 @@ export default function Clientes() {
     };
 
     const importarFiscal = async () => {
-        if (!arquivoFiscal) return;
+        if (!arquivoFiscal || unidade !== 'RJ') return;
         setImportandoFiscal(true); setErro(null); setMensagem(null);
         try {
             const form = new FormData();
@@ -209,6 +218,8 @@ export default function Clientes() {
         rolarParaLista();
     };
 
+    // SP não tem CSV da prefeitura: sem faturamento fiscal, os avisos de "CSV faltando" não se aplicam.
+    const fiscalDisponivel = dados?.fiscal.disponivel !== false;
     // Sem nenhum CSV no período de comparação a variação seria falsa (tudo "novo").
     const comparavel = Boolean(dados?.comparacao.mesesImportados.length);
     const comparacaoParcial = comparavel && Boolean(dados?.comparacao.mesesAusentes.length);
@@ -269,10 +280,11 @@ export default function Clientes() {
     }, [importacoesFiscais]);
     const exportar = () => {
         if (!dados) return;
-        const header = ['Código do grupo', 'Cliente', 'Empresa', 'CPF/CNPJ', 'E-mail', 'Cidade', 'UF', 'Ativo',
+        const header = [...(consolidado ? ['Unidade'] : []), 'Código do grupo', 'Cliente', 'Empresa', 'CPF/CNPJ', 'E-mail', 'Cidade', 'UF', 'Ativo',
             `Faturamento bruto ${periodo.de} a ${periodo.ate}`, `Faturamento bruto ${dados.comparacao.de} a ${dados.comparacao.ate}`, 'Variação %', 'Títulos',
             'Imposto (CSLL+IR)', 'Faturamento líquido', 'Ticket médio'];
         const rows = gruposVisiveis.flatMap(grupo => grupo.clientes.map(cliente => [
+            ...(consolidado ? [grupo.unidade || ''] : []),
             grupo.codigo || '', cliente.nome, cliente.nomeEmpresa, cliente.documento, cliente.email,
             cliente.cidade, cliente.uf, cliente.ativo ? 'Sim' : 'Não', cliente.faturamento.toFixed(2),
             cliente.faturamentoAnterior.toFixed(2),
@@ -285,7 +297,7 @@ export default function Clientes() {
         const content = [header, ...rows].map(row => row.map(csvCell).join(';')).join('\n');
         const url = URL.createObjectURL(new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8' }));
         const link = document.createElement('a');
-        link.href = url; link.download = `clientes-conta-azul-${periodo.de}-${periodo.ate}.csv`; link.click();
+        link.href = url; link.download = `clientes-conta-azul-${unidade.toLowerCase()}-${periodo.de}-${periodo.ate}.csv`; link.click();
         URL.revokeObjectURL(url);
     };
 
@@ -297,8 +309,10 @@ export default function Clientes() {
         label: 'Grupo econômico',
         options: [...(dados?.grupos || [])]
             .filter(g => g.codigo)
-            .sort((a, b) => (a.codigo || '').localeCompare(b.codigo || ''))
-            .map(g => ({ value: g.codigo as string, label: g.codigo as string })),
+            .map(g => g.codigo as string)
+            .filter((codigo, i, todos) => todos.indexOf(codigo) === i)
+            .sort((a, b) => a.localeCompare(b))
+            .map(codigo => ({ value: codigo, label: codigo })),
         selected: grupoFiltro,
         onChange: setGrupoFiltro,
     };
@@ -317,18 +331,22 @@ export default function Clientes() {
             </div>
         </section>
 
-        <section className="fiscal-import" aria-labelledby="fiscal-import-title">
+        {unidade === 'SP' ? <AvisoSoRio
+            oQue="O fechamento fiscal (CSV da prefeitura)"
+            comSaoPaulo="O fechamento fiscal (CSV da prefeitura) existe só para o Rio de Janeiro. Em São Paulo o faturamento bruto fiscal fica vazio; recebido e em aberto vêm da API do Conta Azul."
+        /> : <section className="fiscal-import" aria-labelledby="fiscal-import-title">
             <div className="fiscal-import-copy">
                 <span className="fiscal-icon"><FileSpreadsheet size={21} /></span>
                 <div>
-                    <h3 id="fiscal-import-title">Fechamento fiscal mensal</h3>
-                    <p>Anexe um mês ou um período completo. Cada competência encontrada será separada e substituirá somente o mesmo mês.</p>
+                    <h3 id="fiscal-import-title">Fechamento fiscal mensal{consolidado ? ' · Rio de Janeiro' : ''}</h3>
+                    <p>Anexe um mês ou um período completo. Cada competência encontrada será separada e substituirá somente o mesmo mês.{consolidado ? ' Para importar, selecione Rio de Janeiro no topo.' : ''}</p>
                 </div>
             </div>
             <div className="fiscal-import-action">
                 <input ref={fiscalInput} type="file" accept=".csv,text/csv" onChange={event => setArquivoFiscal(event.target.files?.[0] || null)} />
                 <span title={arquivoFiscal?.name}>{arquivoFiscal?.name || 'Nenhum arquivo selecionado'}</span>
-                <button onClick={importarFiscal} disabled={!arquivoFiscal || importandoFiscal}>
+                <button onClick={importarFiscal} disabled={!arquivoFiscal || importandoFiscal || unidade !== 'RJ'}
+                    title={unidade === 'RJ' ? undefined : 'Selecione Rio de Janeiro no topo para importar o CSV da prefeitura'}>
                     {importandoFiscal ? <Loader2 size={16} className="animate-spin" /> : <UploadCloud size={16} />}
                     {importandoFiscal ? 'Conferindo…' : 'Importar CSV'}
                 </button>
@@ -348,7 +366,7 @@ export default function Clientes() {
                         {item.qtdNotas} notas · {fmt(item.valorTotal)}
                     </span>)}
             </div>
-        </section>
+        </section>}
 
         <FilterBar
             de={de} ate={ate} preset={preset}
@@ -394,10 +412,11 @@ export default function Clientes() {
                 </button>
                 <article><UsersRound size={18} /><span>Cobertura fiscal</span><strong>{dados.fiscal.mesesImportados.length}/{dados.fiscal.mesesEsperados.length}</strong><small>{fmtNumber(dados.resumo.titulos)} NFS-e · ticket médio {fmt(ticketMedio(dados.resumo.faturamento, dados.resumo.titulos))}</small></article>
             </section>
-            {dados.fiscal.mesesAusentes.length > 0 && <div className="clientes-feedback warning"><AlertTriangle size={16} />
+            {consolidado && <AvisoSoRio oQue="O faturamento fiscal" comConsolidado="No Consolidado, o faturamento fiscal (bruto e líquido) é só do Rio de Janeiro — São Paulo não tem CSV da prefeitura. Recebido e em aberto somam as duas unidades." />}
+            {fiscalDisponivel && dados.fiscal.mesesAusentes.length > 0 && <div className="clientes-feedback warning"><AlertTriangle size={16} />
                 <span>Faturamento parcial: faltam os CSVs de {dados.fiscal.mesesAusentes.map(fmtMes).join(', ')}. Valores líquidos da API não são somados ao bruto.</span>
             </div>}
-            {!comparavel && <div className="clientes-feedback warning"><AlertTriangle size={16} />
+            {fiscalDisponivel && !comparavel && <div className="clientes-feedback warning"><AlertTriangle size={16} />
                 <span>Não há CSV da prefeitura importado para o período de comparação ({fmtDateLabel(dados.comparacao.de)} – {fmtDateLabel(dados.comparacao.ate)}), por isso a variação não é calculada.</span>
             </div>}
             {comparacaoParcial && <div className="clientes-feedback warning"><AlertTriangle size={16} />
@@ -461,9 +480,9 @@ export default function Clientes() {
                     <article className="compare-card" key={bloco.titulo}>
                         <header><h3>{bloco.titulo}</h3><p>Grupos com maior variação em reais</p></header>
                         {bloco.itens.length === 0 ? <div className="clientes-empty small">Nenhum grupo nesta situação.</div>
-                            : <ol className="movers">{bloco.itens.map(({ grupo, delta }, index) => <li key={`${grupo.codigo || grupo.clientes[0]?.id}-${index}`}>
+                            : <ol className="movers">{bloco.itens.map(({ grupo, delta }, index) => <li key={`${chaveGrupo(grupo, index)}-${index}`}>
                                 <span className={`clientes-code${grupo.codigo ? '' : ' missing'}`}>{grupo.codigo || 'Sem código'}</span>
-                                <span className="movers-name"><strong>{grupo.clientes[0]?.nomeEmpresa || grupo.clientes[0]?.nome}{grupo.clientes.length > 1 ? ` +${grupo.clientes.length - 1}` : ''}</strong><small>{fmt(grupo.faturamentoAnterior)} → {fmt(grupo.faturamento)}</small></span>
+                                <span className="movers-name"><strong>{consolidado && <TagUnidade unidade={grupo.unidade} />}{grupo.clientes[0]?.nomeEmpresa || grupo.clientes[0]?.nome}{grupo.clientes.length > 1 ? ` +${grupo.clientes.length - 1}` : ''}</strong><small>{fmt(grupo.faturamentoAnterior)} → {fmt(grupo.faturamento)}</small></span>
                                 <span className={`movers-delta ${delta >= 0 ? 'positive' : 'negative'}`}>{delta >= 0 ? '+' : '−'}{fmtCompact(Math.abs(delta))}</span>
                             </li>)}</ol>}
                     </article>)}
@@ -483,13 +502,13 @@ export default function Clientes() {
                 {loading ? <div className="clientes-empty"><Loader2 size={18} className="animate-spin" /> Atualizando visão…</div>
                     : gruposVisiveis.length === 0 ? <div className="clientes-empty">{somenteSemCodigo ? 'Nenhum cliente está sem código.' : 'Nenhum cliente encontrado. Sincronize os cadastros ou ajuste os filtros.'}</div>
                     : gruposVisiveis.map((grupo, index) => {
-                        const key = grupo.codigo || grupo.clientes[0]?.id || String(index);
+                        const key = chaveGrupo(grupo, index);
                         const aberto = abertos.has(key);
                         return <div className="clientes-group" key={key}>
                             <button className="clientes-group-row compare" onClick={() => toggle(key)} aria-expanded={aberto}>
                                 <span className="clientes-chevron">{aberto ? <ChevronDown size={17} /> : <ChevronRight size={17} />}</span>
                                 <span className={`clientes-code${grupo.codigo ? '' : ' missing'}`}>{grupo.codigo || 'Sem código'}</span>
-                                <span className="clientes-group-name"><strong>{grupo.clientes.length === 1 ? grupo.clientes[0].nomeEmpresa || grupo.clientes[0].nome : `${grupo.clientes.length} clientes vinculados`}</strong><small>{grupo.titulos} nota(s) · ticket médio {fmt(ticketMedio(grupo.faturamento, grupo.titulos))}</small></span>
+                                <span className="clientes-group-name"><strong>{consolidado && <TagUnidade unidade={grupo.unidade} />}{grupo.clientes.length === 1 ? grupo.clientes[0].nomeEmpresa || grupo.clientes[0].nome : `${grupo.clientes.length} clientes vinculados`}</strong><small>{grupo.titulos} nota(s) · ticket médio {fmt(ticketMedio(grupo.faturamento, grupo.titulos))}</small></span>
                                 <span className="previous-value">{comparavel ? fmt(grupo.faturamentoAnterior) : '—'}</span>
                                 <span><strong>{fmt(grupo.faturamento)}</strong><small>líquido {fmt(liquido(grupo.faturamento, grupo.impostos))}</small></span>
                                 <span><Variacao atual={grupo.faturamento} anterior={grupo.faturamentoAnterior} comparavel={comparavel} /></span>
@@ -519,11 +538,18 @@ export default function Clientes() {
                         style={{ minWidth: 220, padding: '.5rem .65rem', border: '1px solid var(--border-strong)', borderRadius: 'var(--radius-sm)', color: 'var(--text-main)', background: 'var(--surface)', fontSize: '.8125rem' }}
                     >
                         <option value="">Todos os grupos</option>
-                        {[...dados.grupos].filter(g => g.codigo).sort((a, b) => (a.codigo || '').localeCompare(b.codigo || ''))
-                            .map(g => <option key={g.codigo} value={g.codigo || ''}>{g.codigo}</option>)}
+                        {[...new Set(dados.grupos.filter(g => g.codigo && g.unidade !== 'SP').map(g => g.codigo as string))]
+                            .sort((a, b) => a.localeCompare(b))
+                            .map(codigo => <option key={codigo} value={codigo}>{codigo}</option>)}
                     </select>
                 </header>
-                {carregandoComposicao || !composicao
+                <AvisoSoRio
+                    oQue="A composição de vendas por serviço"
+                    comSaoPaulo="A composição de vendas por serviço vem da discriminação das NFS-e da prefeitura, que existe só para o Rio de Janeiro."
+                    comConsolidado="No Consolidado, a composição de vendas por serviço é só do Rio de Janeiro (vem das NFS-e da prefeitura)."
+                />
+                {composicao?.disponivel === false ? null
+                    : carregandoComposicao || !composicao
                     ? <div className="clientes-empty small"><Loader2 size={18} className="animate-spin" /> Carregando composição…</div>
                     : composicao.servicos.length === 0
                         ? <div className="clientes-empty small">Nenhum serviço encontrado no período{composicao.grupo ? ` para o grupo ${composicao.grupo}` : ''}.</div>

@@ -57,3 +57,28 @@ Decidido com o Victor em 04/12/2026:
 - `npx tsc --noEmit` e build do backend ok.
 - Com o banco local, nenhum comportamento muda sem `unidade` (padrão RJ).
 - Lista dos arquivos alterados + pontos de dúvida em `docs/unidade-sao-paulo-etapa1-relatorio.md`.
+
+## Etapa 3 — seletor de unidade no frontend (Lumen)
+
+Estado em 04/12/2026: backend multiunidade em produção, SP conectado e com a primeira carga feita.
+
+### O que fazer
+- Seletor global **Rio de Janeiro | São Paulo | Consolidado** no topo do shell (perto da FilterBar/cabeçalho),
+  visível em todas as telas, com a unidade atual sempre legível (quem tira print precisa saber de qual unidade é).
+- Estado em contexto React + `localStorage` (padrão **Rio de Janeiro** = `RJ`). Valores enviados à API: `RJ`, `SP`, `TODAS`.
+- Enviar `?unidade=` nas leituras do dashboard. Sugestão: interceptor do axios que acrescenta o parâmetro às
+  chamadas `/api/*`, **exceto** `/api/oauth/*`, `/api/custos/*` (custeio é só RJ), rotas de importação de CSV
+  e `/api/auth/*`. Conferir a lista real de rotas no backend antes de decidir.
+- Ao trocar a unidade, recarregar os dados da tela atual (react-query/efeitos dependentes da unidade).
+- Telas/seções que só existem para o Rio (faturamento fiscal do CSV da prefeitura, composição de vendas por serviço,
+  custeio laboratorial): com SP ou Consolidado, mostrar aviso claro ("disponível só para o Rio de Janeiro" /
+  "no Consolidado, o faturamento fiscal é só do Rio"). O backend já devolve `fiscal.disponivel=false` e
+  `fiscal.unidadesSemFiscal`.
+- Clientes & Grupos e listas: o backend devolve `unidade` em grupos/clientes; no Consolidado mostrar uma tag RJ/SP.
+- Seguir o design system do CLAUDE.md (tokens existentes, Soft-UI, shadcn/Radix já disponíveis). Nenhuma cor nova.
+
+### Pronto quando
+- `npm run build` do frontend ok; com a unidade padrão o sistema fica idêntico ao de hoje.
+- Prints antes/depois (desktop e celular) do seletor e de uma tela em cada unidade, salvos em
+  `docs/unidade-sao-paulo-etapa3/`. Banco local é vazio: os prints podem ser com dados vazios.
+- Relatório curto em `docs/unidade-sao-paulo-etapa3-relatorio.md` (arquivos, decisões, dúvidas).

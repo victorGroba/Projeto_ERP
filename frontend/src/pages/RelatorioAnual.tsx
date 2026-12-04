@@ -12,6 +12,8 @@ import '../components/SoftUI.css';
 import './Dashboard.css';
 import '../styles/painel.css';
 import './RelatorioAnual.css';
+import { useUnidade } from '../context/UnidadeContext';
+import { AvisoSoRio } from '../components/UnidadeSelector';
 
 // Mesma paleta usada em Resultados (Diretoria): petróleo = período atual,
 // cinza neutro = período de comparação — consistente em todo o sistema.
@@ -97,6 +99,9 @@ const shortLabel = (de: string, ate: string) => {
 
 const RelatorioAnual: React.FC = () => {
     const reducedMotion = usePrefersReducedMotion();
+    // CSV grava sempre como RJ (ver Importacao.tsx).
+    const { unidade } = useUnidade();
+    const csvPermitido = unidade === 'RJ';
     const token = localStorage.getItem('@ContaAzul:token');
 
     const [de, setDe] = useState(defaultDe);
@@ -171,7 +176,7 @@ const RelatorioAnual: React.FC = () => {
     useEffect(() => { fetchData(); fetchHistorico(); }, [fetchData, fetchHistorico]);
 
     const handleUpload = async () => {
-        if (!uploadFile) return;
+        if (!uploadFile || !csvPermitido) return;
         setUploadLoading(true);
         setUploadMsg(null);
         const formData = new FormData();
@@ -355,7 +360,15 @@ const RelatorioAnual: React.FC = () => {
                 </span>
             </div>
 
+            {/* Destinações (Investimentos / Distribuição de Lucros) só têm regra para o Rio. */}
+            <AvisoSoRio
+                oQue="A separação de Investimentos e Distribuição de Lucros"
+                comSaoPaulo="Investimentos em Imobilizados e Distribuição de Lucros são separados do Resultado Operacional só nos lançamentos do Rio de Janeiro. Em São Paulo, essas categorias seguem no resultado operacional até a regra ser definida."
+                comConsolidado="No Consolidado, Investimentos em Imobilizados e Distribuição de Lucros saem do Resultado Operacional só nos lançamentos do Rio de Janeiro; os de São Paulo seguem no resultado operacional até a regra ser definida."
+            />
+
             {/* Upload rápido */}
+            {!csvPermitido && <AvisoSoRio oQue="A importação de CSV" comSaoPaulo="A importação de CSV grava sempre no Rio de Janeiro — São Paulo vem só da API do Conta Azul. Para importar, selecione Rio de Janeiro no topo." comConsolidado="A importação de CSV grava sempre no Rio de Janeiro. Para importar, selecione Rio de Janeiro no topo." />}
             <div className="rel-upload-section">
                 <Upload size={18} color="var(--primary)" />
                 <select className="select" value={uploadTipo} onChange={e => setUploadTipo(e.target.value)}>
@@ -368,7 +381,8 @@ const RelatorioAnual: React.FC = () => {
                     onChange={e => { if (e.target.files?.[0]) { setUploadFile(e.target.files[0]); setUploadMsg(null); } }}
                     style={{ fontSize: '0.8125rem' }}
                 />
-                <button className="btn btn-primary" onClick={handleUpload} disabled={!uploadFile || uploadLoading}>
+                <button className="btn btn-primary" onClick={handleUpload} disabled={!uploadFile || uploadLoading || !csvPermitido}
+                    title={csvPermitido ? undefined : 'Selecione Rio de Janeiro no topo para importar CSV'}>
                     {uploadLoading ? <Loader2 size={14} className="animate-spin" /> : 'Importar'}
                 </button>
                 {uploadMsg && (

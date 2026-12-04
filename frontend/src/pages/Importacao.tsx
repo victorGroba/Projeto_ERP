@@ -5,6 +5,8 @@ import {
     ArrowRight, Database, FileSpreadsheet, Zap, UploadCloud, ChevronDown, ChevronUp, History, CalendarRange
 } from 'lucide-react';
 import './Dashboard.css';
+import { useUnidade } from '../context/UnidadeContext';
+import { AvisoSoRio } from '../components/UnidadeSelector';
 
 const API = '';
 
@@ -30,6 +32,10 @@ interface SyncProgress {
 }
 
 const Importacao: React.FC = () => {
+    // CSV grava sempre como RJ: com SP/Consolidado no seletor, o upload fica travado
+    // para ninguém importar a planilha de SP achando que entra em SP.
+    const { unidade } = useUnidade();
+    const csvPermitido = unidade === 'RJ';
     // ── API Sync state ──────────────────────────────────────────────
     const [syncLoading, setSyncLoading] = useState<'incremental' | 'full' | 'custom' | null>(null);
     const [syncStatus, setSyncStatus] = useState<{
@@ -126,7 +132,7 @@ const Importacao: React.FC = () => {
         if (e.target.files?.[0]) { setFile(e.target.files[0]); setCsvStatus({ type: null, message: '' }); }
     };
     const handleUpload = async () => {
-        if (!file) return;
+        if (!file || !csvPermitido) return;
         setCsvLoading(true);
         setCsvStatus({ type: null, message: '' });
         const formData = new FormData();
@@ -373,7 +379,8 @@ const Importacao: React.FC = () => {
                 </button>
 
                 {csvOpen && (
-                    <div style={{ marginTop: '1.5rem' }}>
+                    <div style={{ marginTop: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
+                        <AvisoSoRio oQue="A importação de CSV" comSaoPaulo="A importação de CSV grava sempre no Rio de Janeiro — São Paulo vem só da API do Conta Azul. Para importar, selecione Rio de Janeiro no topo." comConsolidado="A importação de CSV grava sempre no Rio de Janeiro. Para importar, selecione Rio de Janeiro no topo." />
                         <div className="charts-grid" style={{ gridTemplateColumns: '1.5fr 1fr' }}>
 
                             {/* Upload */}
@@ -438,15 +445,16 @@ const Importacao: React.FC = () => {
                                 )}
 
                                 <button
-                                    disabled={!file || csvLoading}
+                                    disabled={!file || csvLoading || !csvPermitido}
                                     onClick={handleUpload}
+                                    title={csvPermitido ? undefined : 'Selecione Rio de Janeiro no topo para importar CSV'}
                                     style={{
                                         padding: '1rem', borderRadius: '0.875rem', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: '0.75rem',
-                                        background: !file || csvLoading ? 'var(--background)' : 'var(--primary)',
-                                        color: !file || csvLoading ? 'var(--text-muted)' : '#fff',
-                                        fontSize: '1rem', fontWeight: 600, cursor: !file || csvLoading ? 'not-allowed' : 'pointer',
-                                        border: !file || csvLoading ? '1px solid var(--border)' : 'none',
-                                        boxShadow: !file || csvLoading ? 'none' : '0 4px 14px rgba(37,99,235,0.25)',
+                                        background: !file || csvLoading || !csvPermitido ? 'var(--background)' : 'var(--primary)',
+                                        color: !file || csvLoading || !csvPermitido ? 'var(--text-muted)' : '#fff',
+                                        fontSize: '1rem', fontWeight: 600, cursor: !file || csvLoading || !csvPermitido ? 'not-allowed' : 'pointer',
+                                        border: !file || csvLoading || !csvPermitido ? '1px solid var(--border)' : 'none',
+                                        boxShadow: !file || csvLoading || !csvPermitido ? 'none' : '0 4px 14px rgba(37,99,235,0.25)',
                                         transition: 'all 0.3s',
                                     }}
                                 >

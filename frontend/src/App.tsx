@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { GlobalPeriodProvider } from './context/GlobalPeriodContext';
+import { UnidadeProvider, useUnidade } from './context/UnidadeContext';
+import { AvisoSoRio, UnidadeSelector } from './components/UnidadeSelector';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { Login } from './pages/Login';
 import VistaoGeral from './pages/VistaoGeral';
@@ -61,10 +63,27 @@ const PAGE_TITLES: Record<string, string> = {
     '/kpis':           'Documentação de KPIs',
 };
 
+// Telas cujos dados existem só para o Rio (não leem `unidade` no backend).
+// O aviso aparece no topo da tela quando a unidade é SP ou Consolidado.
+const AVISO_ROTA_SO_RIO: Record<string, { oQue: string; comSaoPaulo: string; comConsolidado: string }> = {
+    '/custos-lab': {
+        oQue: 'O custeio laboratorial',
+        comSaoPaulo: 'O custeio laboratorial (Allims) está disponível só para o Rio de Janeiro. Os números abaixo são do Rio.',
+        comConsolidado: 'No Consolidado, o custeio laboratorial (Allims) é só do Rio de Janeiro.',
+    },
+    '/historico': {
+        oQue: 'O histórico de importações CSV',
+        comSaoPaulo: 'A importação de CSV existe só para o Rio de Janeiro. O histórico abaixo é do Rio.',
+        comConsolidado: 'A importação de CSV existe só para o Rio de Janeiro. O histórico abaixo é do Rio.',
+    },
+};
+
 function MainLayout() {
     const { logout, user } = useAuth();
     const location = useLocation();
     const title = PAGE_TITLES[location.pathname] ?? 'Painel';
+    const { unidade } = useUnidade();
+    const avisoRota = AVISO_ROTA_SO_RIO[location.pathname];
 
     const [collapsed, setCollapsed] = useState(
         () => localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'
@@ -116,13 +135,19 @@ function MainLayout() {
             <main className="main-content">
                 <header className="topbar">
                     <h1>{title}</h1>
-                    <div className="user-profile">
-                        <span>{user?.name || user?.email?.split('@')[0] || 'Gestor'}</span>
+                    <div className="topbar-actions">
+                        <UnidadeSelector />
+                        <div className="user-profile">
+                            <span>{user?.name || user?.email?.split('@')[0] || 'Gestor'}</span>
+                        </div>
                     </div>
                 </header>
                 <section className="content">
                     <GlobalPeriodProvider>
-                        <Outlet />
+                        {avisoRota && <AvisoSoRio {...avisoRota} />}
+                        {/* key: trocar a unidade remonta a tela e refaz todas as leituras
+                            com o parâmetro novo; o período global fica preservado acima. */}
+                        <Outlet key={unidade} />
                     </GlobalPeriodProvider>
                 </section>
             </main>
@@ -133,6 +158,7 @@ function MainLayout() {
 function App() {
     return (
         <AuthProvider>
+            <UnidadeProvider>
             <BrowserRouter>
                 <Routes>
                     <Route path="/login" element={<Login />} />
@@ -157,6 +183,7 @@ function App() {
                     </Route>
                 </Routes>
             </BrowserRouter>
+            </UnidadeProvider>
         </AuthProvider>
     );
 }

@@ -1,0 +1,144 @@
+/* ── Seletor global de unidade (topbar) ──────────────────────────────────────
+   Só tokens existentes do design system: nenhuma cor nova. */
+
+.topbar-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-width: 0;
+}
+
+.unidade-selector {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.unidade-selector-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+}
+
+.unidade-selector-label svg { color: var(--text-subtle); }
+
+.unidade-seg {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--background);
+  border: 1px solid var(--border);
+  border-radius: 2rem;
+}
+
+.unidade-seg-opt {
+  border: 0;
+  background: transparent;
+  color: var(--text-muted);
+  font-family: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  padding: 0.3125rem 0.8125rem;
+  border-radius: 2rem;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.unidade-seg-opt:hover:not(.active) {
+  color: var(--text-main);
+  background: var(--surface);
+}
+
+.unidade-seg-opt.active {
+  background: var(--primary);
+  color: #fff;
+  box-shadow: var(--shadow-xs);
+}
+
+.unidade-seg-opt:focus-visible {
+  outline: 2px solid var(--brand-teal);
+  outline-offset: 2px;
+}
+
+.unidade-seg-short { display: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  .unidade-seg-opt { transition: none; }
+}
+
+/* Telas estreitas: rótulos curtos e sem o "Unidade" (o grupo já é rotulado
+   para leitores de tela via aria-labelledby). */
+@media (max-width: 900px) {
+  .unidade-selector-label { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .unidade-seg-full { display: none; }
+  .unidade-seg-short { display: inline; }
+  .unidade-seg-opt { padding: 0.3125rem 0.625rem; }
+}
+
+@media (max-width: 560px) {
+  .topbar-actions .user-profile { display: none; }
+}
+
+/* ── Aviso de dado só do Rio ── */
+.aviso-so-rio {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.75rem 1rem;
+  background: var(--primary-light);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius-md);
+  color: var(--text-main);
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.aviso-so-rio svg {
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
+/* ── Tag de unidade em listas (Consolidado) ── */
+.tag-unidade {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.75rem;
+  margin-right: 0.375rem;
+  padding: 0.0625rem 0.375rem;
+  border-radius: var(--radius-sm);
+  font-size: 0.625rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  vertical-align: middle;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--text-muted);
+}
+
+.tag-unidade-sp {
+  background: var(--brand-graphite);
+  border-color: var(--brand-graphite);
+  color: #fff;
+}
+
+/* Topbar estreito: o seletor desce para uma linha própria em vez de ser cortado. */
+@media (max-width: 640px) {
+  .topbar {
+    height: auto;
+    min-height: var(--topbar-height);
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 0.625rem 1rem;
+  }
+  .topbar-actions { flex-basis: 100%; }
+}

@@ -179,8 +179,10 @@ function matchMock(url: string): any | null {
             ],
         };
     }
-    if (url.includes('/api/sync/status')) {
-        return { ultimoSync: { em: new Date(Date.now() - 3 * 3600_000).toISOString(), modo: 'automático' } };
+    if (url.includes('/api/etl/sync/status')) {
+        const rj = { em: new Date(Date.now() - 3 * 3600_000).toISOString(), modo: 'automático' };
+        const sp = { em: new Date(Date.now() - 5 * 3600_000).toISOString(), modo: 'automático' };
+        return { ultimoSync: rj, ultimoSyncPorUnidade: { RJ: rj, SP: sp } };
     }
     if (url.includes('/api/dashboard/relatorio-anual')) {
         const cc = (nome: string, categorias: { categoria: string; totalAnterior: number; totalAtual: number; variacao: number }[]) => {
@@ -347,7 +349,10 @@ function matchMock(url: string): any | null {
                 faturamento: somaGrupos('faturamento'), impostos: somaGrupos('impostos'),
                 recebido: somaGrupos('recebido'), aberto: somaGrupos('aberto'), titulos: somaGrupos('titulos'),
             },
-            grupos,
+            // Simula a tag de unidade do Consolidado (seletor RJ/SP/Consolidado).
+            grupos: localStorage.getItem('ca-bi:unidade') === 'TODAS'
+                ? grupos.map((g, i) => ({ ...g, unidade: i % 3 === 1 ? 'SP' : 'RJ' }))
+                : grupos,
         };
     }
     if (url.includes('/api/dashboard/despesas/agrupado')) {

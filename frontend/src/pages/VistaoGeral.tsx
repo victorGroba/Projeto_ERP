@@ -10,6 +10,7 @@ import { AreaChart, Area, XAxis, YAxis, Tooltip, ResponsiveContainer } from 'rec
 import { FilterBar } from '@/components/filter-bar/FilterBar';
 import type { FacetConfig } from '@/components/filter-bar/types';
 import { useGlobalPeriod } from '@/context/GlobalPeriodContext';
+import { useUnidade } from '@/context/UnidadeContext';
 import { usePrefersReducedMotion, useCountUp, initials, Ring, LastPointDot } from '../components/softUi';
 import '../components/SoftUI.css';
 import './Dashboard.css';
@@ -57,6 +58,7 @@ const VistaoGeral: React.FC = () => {
     const navigate = useNavigate();
     const reducedMotion = usePrefersReducedMotion();
     const { de, ate, preset, compareEnabled, compareDe, compareAte, applyAll } = useGlobalPeriod();
+    const { unidade } = useUnidade();
     const periodoAplic = { de, ate };
 
     // ── exclusão de categorias ─────────────────────────────────────────────
@@ -123,8 +125,16 @@ const VistaoGeral: React.FC = () => {
     // continua mostrando dado velho com cara de dado fresco — foi assim que o
     // dashboard exibiu números de dois meses antes. Aqui a idade fica explícita.
     useEffect(() => {
-        axios.get(`${API}/api/sync/status`)
-            .then(r => setUltimoSync(r.data?.ultimoSync || null))
+        // Por unidade; no Consolidado vale o sync mais antigo entre as unidades
+        // que já sincronizaram (é o dado mais velho que está na soma).
+        axios.get(`${API}/api/etl/sync/status`)
+            .then(r => {
+                const porUnidade: Record<string, { em: string; modo: string } | null> =
+                    r.data?.ultimoSyncPorUnidade || { RJ: r.data?.ultimoSync || null };
+                if (unidade !== 'TODAS') { setUltimoSync(porUnidade[unidade] || null); return; }
+                const validos = Object.values(porUnidade).filter((s): s is { em: string; modo: string } => !!s);
+                setUltimoSync(validos.sort((a, b) => a.em.localeCompare(b.em))[0] || null);
+            })
             .catch(() => setUltimoSync(null))
             .finally(() => setSyncCarregado(true));
     }, []);
