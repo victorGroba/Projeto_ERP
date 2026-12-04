@@ -9,11 +9,24 @@ import './Dashboard.css';
 
 const API = '';
 
+type UnidadeCA = 'RJ' | 'SP';
+const UNIDADES_CA: { id: UnidadeCA; nome: string }[] = [
+    { id: 'RJ', nome: 'Rio de Janeiro' },
+    { id: 'SP', nome: 'São Paulo' },
+];
+const nomeUnidade = (u: string | null) => UNIDADES_CA.find(x => x.id === u)?.nome ?? 'Rio de Janeiro';
+type StatusOAuth = {
+    connected: boolean;
+    updatedAt: string | null;
+    unidades?: Partial<Record<UnidadeCA, { connected: boolean; updatedAt: string | null }>>;
+};
+
 const fmt = (v: number) =>
     new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 }).format(v);
 
 const Configuracoes: React.FC = () => {
-    const [status, setStatus] = useState<{ connected: boolean; updatedAt: string | null } | null>(null);
+    const [status, setStatus] = useState<StatusOAuth | null>(null);
+    const [unidadeAlvo, setUnidadeAlvo] = useState<UnidadeCA>('RJ');
     const [auditData, setAuditData] = useState<any>(null);
     const [auditLoading, setAuditLoading] = useState(false);
     const [authUrl, setAuthUrl] = useState('');
@@ -29,7 +42,7 @@ const Configuracoes: React.FC = () => {
         const oauth = params.get('oauth');
         if (oauth === 'success') {
             setStep('done');
-            setMessage('Conexão estabelecida com sucesso!');
+            setMessage(`Conexão com ${nomeUnidade(params.get('unidade'))} estabelecida com sucesso!`);
             window.history.replaceState({}, '', '/configuracoes');
         } else if (oauth === 'error') {
             setStep('error');
@@ -45,9 +58,10 @@ const Configuracoes: React.FC = () => {
         } catch { setStatus({ connected: false, updatedAt: null }); }
     };
 
-    const handleConnect = async () => {
+    const handleConnect = async (unidade: UnidadeCA) => {
+        setUnidadeAlvo(unidade);
         try {
-            const res = await axios.get(`${API}/api/oauth/url`);
+            const res = await axios.get(`${API}/api/oauth/url`, { params: { unidade } });
             if (res.data.automatico) {
                 // Fluxo automático: redireciona o navegador. A Conta Azul devolve
                 // para /api/oauth/callback, que troca o código e volta pra cá.
@@ -75,7 +89,7 @@ const Configuracoes: React.FC = () => {
         if (!cleanCode) return;
         setStep('exchanging');
         try {
-            const res = await axios.post(`${API}/api/oauth/exchange`, { code: cleanCode });
+            const res = await axios.post(`${API}/api/oauth/exchange`, { code: cleanCode, unidade: unidadeAlvo });
             setMessage(res.data.message);
             setStep('done');
             setCode('');
@@ -118,23 +132,48 @@ const Configuracoes: React.FC = () => {
                     Conta Azul — API v2
                 </h3>
 
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '0.875rem 1rem', background: 'var(--background)', borderRadius: 'var(--radius-md)', marginBottom: '1.25rem' }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
-                        {status?.connected
-                            ? <CheckCircle2 size={18} color="var(--success)" />
-                            : <AlertCircle size={18} color="var(--warning)" />
-                        }
-                        <div>
-                            <div style={{ fontSize: '0.875rem', fontWeight: 600, color: status?.connected ? 'var(--success)' : 'var(--warning)' }}>
-                                {status?.connected ? 'Conectado' : 'Não conectado'}
-                            </div>
-                            {status?.updatedAt && (
-                                <div style={{ fontSize: '0.75rem', color: 'var(--text-subtle)', marginTop: 2 }}>
-                                    Tokens salvos em: {fmtDate(status.updatedAt)}
+                {UNIDADES_CA.map(({ id: u, nome }) => {
+                    const st = status?.unidades?.[u];
+                    return (
+                        <div key={u} style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.75rem', padding: '0.875rem 1rem', background: 'var(--background)', borderRadius: 'var(--radius-md)', marginBottom: '0.75rem' }}>
+                            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+                                {st?.connected
+                                    ? <CheckCircle2 size={18} color="var(--success)" />
+                                    : <AlertCircle size={18} color="var(--warning)" />
+                                }
+                                <div>
+                                    <div style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-main)' }}>{nome}</div>
+                                    <div style={{ fontSize: '0.75rem', fontWeight: 600, color: st?.connected ? 'var(--success)' : 'var(--warning)', marginTop: 2 }}>
+                                        {st?.connected ? 'Conectado' : 'Não conectado'}
+                                        {st?.updatedAt && (
+                                            <span style={{ fontWeight: 400, color: 'var(--text-subtle)' }}> · tokens salvos em {fmtDate(st.updatedAt)}</span>
+                                        )}
+                                    </div>
                                 </div>
+                            </div>
+                            {step === 'idle' && (
+                                <button
+                                    onClick={() => handleConnect(u)}
+                                    style={{
+                                        padding: '0.5rem 0.875rem', borderRadius: 'var(--radius-md)',
+                                        background: 'var(--primary)', color: '#fff', fontWeight: 600, fontSize: '0.8125rem',
+                                        border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center', gap: '0.375rem',
+                                        whiteSpace: 'nowrap',
+                                    }}
+                                >
+                                    <Zap size={14} />
+                                    {st?.connected ? 'Reconectar' : 'Conectar'}
+                                </button>
                             )}
                         </div>
-                    </div>
+                    );
+                })}
+
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+                    <p style={{ fontSize: '0.75rem', color: 'var(--text-subtle)', lineHeight: 1.5 }}>
+                        Cada unidade é uma conta própria do Conta Azul. Antes de conectar uma unidade,
+                        saia da outra conta no navegador para fazer login com a conta certa.
+                    </p>
                     <button
                         onClick={fetchStatus}
                         style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--text-muted)', padding: 4 }}
@@ -144,28 +183,11 @@ const Configuracoes: React.FC = () => {
                     </button>
                 </div>
 
-                {/* Fluxo de autorização */}
-                {step === 'idle' && (
-                    <button
-                        onClick={handleConnect}
-                        style={{
-                            width: '100%', padding: '0.875rem', borderRadius: 'var(--radius-md)',
-                            background: 'var(--primary)', color: '#fff', fontWeight: 600, fontSize: '0.9375rem',
-                            border: 'none', cursor: 'pointer', display: 'flex', alignItems: 'center',
-                            justifyContent: 'center', gap: '0.5rem',
-                            boxShadow: '0 4px 12px rgba(37,99,235,0.25)',
-                        }}
-                    >
-                        <Zap size={16} />
-                        {status?.connected ? 'Reconectar Conta Azul' : 'Conectar Conta Azul'}
-                    </button>
-                )}
-
                 {step === 'waiting_code' && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
                         <div style={{ padding: '1rem', background: 'var(--primary-light)', border: '1px solid rgba(37,99,235,0.2)', borderRadius: 'var(--radius-md)' }}>
                             <p style={{ fontSize: '0.875rem', color: 'var(--primary)', fontWeight: 600, marginBottom: '0.5rem' }}>
-                                Passo 1 — Abra o link de autenticação
+                                Passo 1 — Abra o link de autenticação ({nomeUnidade(unidadeAlvo)})
                             </p>
                             <p style={{ fontSize: '0.8125rem', color: 'var(--primary)', lineHeight: 1.5 }}>
                                 Clique no botão abaixo (abre em nova aba). Faça login no Conta Azul. Você será
