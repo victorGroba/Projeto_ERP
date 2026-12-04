@@ -94,7 +94,15 @@ export async function sincronizarClientes(
         onProgress?.(pessoasCompletas.length, pessoas.length);
     }
 
-    const registros = pessoasCompletas.map(p => mapPessoa(p, unidade)).filter((p): p is NonNullable<ReturnType<typeof mapPessoa>> => Boolean(p));
+    // A paginação da API pode repetir a mesma pessoa em duas páginas (visto em SP,
+    // 04/12/2026: 542 lidas, 541 distintas) — gravar repetido quebra a chave
+    // primária e aborta o sync inteiro. Fica o último registro de cada id.
+    const porId = new Map<string, NonNullable<ReturnType<typeof mapPessoa>>>();
+    for (const p of pessoasCompletas) {
+        const registro = mapPessoa(p, unidade);
+        if (registro) porId.set(registro.id, registro);
+    }
+    const registros = [...porId.values()];
     await prisma.$transaction([
         prisma.clienteContaAzul.deleteMany({ where: { unidade } }),
         prisma.clienteContaAzul.createMany({ data: registros }),
