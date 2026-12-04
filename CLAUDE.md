@@ -41,6 +41,9 @@ Dashboard financeiro/BI para o laboratório Mattos & Mattos (LabMattos), consumi
 - Campo `unidade` ("RJ"/"SP", default "RJ") nas tabelas vindas da API; leituras aceitam `?unidade=RJ|SP|TODAS` (padrão RJ). Tokens de SP em `access_token_sp`/`refresh_token_sp`.
 - As duas unidades usam o mesmo app OAuth (o do RJ). As variáveis `CONTA_AZUL_CLIENT_ID_SP`/`_SECRET_SP` da VPS apontavam para um app inválido e foram comentadas no `backend/.env` em 04/12/2026; se forem preenchidas de novo, SP passa a usar esse app.
 - SP não usa CSV da prefeitura; CSV/fiscal, CRM, custeio e destinações do Relatório Anual seguem só RJ.
+- Frontend: seletor global em `UnidadeContext.tsx` (localStorage, padrão RJ; interceptor do axios só em GET `/api/dashboard/*` e `/api/clientes*`) + animação de voo `UnidadeVoo.tsx`.
+- Cadastro de SP (04/12/2026): 541 clientes, **nenhum com código de grupo** — em SP, Clientes & Grupos não agrupa até o cadastro do Conta Azul de SP ganhar códigos.
+- Pendente (etapa 4): Clientes & Grupos de SP com faturamento das NFS-e da API (líquido; verificar se o detalhe da nota traz bruto/CSLL/IR).
 
 ## Integração com o CRM (leitura)
 - `GET /api/integracao/crm/faturamento?desde=AAAA-MM-DD` entrega o cadastro do Conta Azul (com `codigo` de grupo) e as NFS-e para a conferência "executado no Allims × faturado" do CRM do Laboratório Mattos & Mattos (`~/projetos/CRM/Projeto_GTS_CRM`, módulo Faturamento). Só leitura.
