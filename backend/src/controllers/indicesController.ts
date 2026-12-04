@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -63,6 +64,7 @@ function coefVariacao(valores: number[]): number | null {
 
 export const getIndices = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { deA, ateA, deB, ateB } = req.query;
         const ano = new Date().getFullYear();
 
@@ -81,22 +83,22 @@ export const getIndices = async (req: Request, res: Response): Promise<void> => 
 
         const [despA, despB, recA, recB, saldos] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicioA, lte: fimA } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicioA, lte: fimA } },
                 select: { categoria: true, centroDeCusto: true, valor: true, fornecedor: true, dataPagamento: true },
             }),
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicioB, lte: fimB } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicioB, lte: fimB } },
                 select: { categoria: true, centroDeCusto: true, valor: true, fornecedor: true, dataPagamento: true },
             }),
             prisma.contaReceber.findMany({
-                where: receitaWhere(inicioA, fimA),
+                where: { ...filtroUnidade, ...receitaWhere(inicioA, fimA) },
                 select: { valor: true, dataCompetencia: true, dataVencimento: true },
             }),
             prisma.contaReceber.findMany({
-                where: receitaWhere(inicioB, fimB),
+                where: { ...filtroUnidade, ...receitaWhere(inicioB, fimB) },
                 select: { valor: true, dataCompetencia: true, dataVencimento: true },
             }),
-            prisma.saldoBancario.findMany({ orderBy: { data: 'desc' } }),
+            prisma.saldoBancario.findMany({ where: filtroUnidade, orderBy: { data: 'desc' } }),
         ]);
 
         const mesesA = mesesEntre(inicioA, fimA);
@@ -238,10 +240,13 @@ export const getIndices = async (req: Request, res: Response): Promise<void> => 
         };
 
         // ── Caixa: último saldo conhecido de cada instituição ────────────
+        // Chave por unidade + instituição: no Consolidado, contas homônimas do
+        // RJ e de SP (ex.: "Itaú") são contas diferentes e se somam.
         const ultimoPorInstituicao = new Map<string, { saldo: number; data: Date }>();
         saldos.forEach(s => {
-            if (!ultimoPorInstituicao.has(s.instituicao)) {
-                ultimoPorInstituicao.set(s.instituicao, { saldo: s.saldo, data: s.data });
+            const chave = `${s.unidade}|${s.instituicao}`;
+            if (!ultimoPorInstituicao.has(chave)) {
+                ultimoPorInstituicao.set(chave, { saldo: s.saldo, data: s.data });
             }
         });
         const saldoTotal = [...ultimoPorInstituicao.values()].reduce((s, x) => s + x.saldo, 0);

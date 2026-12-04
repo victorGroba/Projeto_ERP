@@ -1,10 +1,12 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
 export const getDetalhePorCC = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { year, de, ate, de2, ate2 } = req.query;
         const targetYear = year ? parseInt(year as string, 10) : new Date().getFullYear();
 
@@ -32,6 +34,7 @@ export const getDetalhePorCC = async (req: Request, res: Response): Promise<void
 
         const lancamentos = await prisma.lancamento.findMany({
             where: {
+                ...filtroUnidade,
                 tipo: 'DESPESA',
                 dataPagamento: { gte: rangeInicio, lte: rangeFim },
             },

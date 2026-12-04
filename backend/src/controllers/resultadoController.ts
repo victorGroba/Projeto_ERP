@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -19,17 +20,18 @@ const isOperacional = (c: string) => !matchDepJud(c) && !matchImobiliz(c) && !ma
  */
 export const getResultadoMensal = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const year = req.query.year ? parseInt(req.query.year as string, 10) : new Date().getFullYear();
         const inicio = new Date(year, 0, 1);
         const fim = new Date(year + 1, 0, 1);
 
         const [despesas, receitas] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicio, lt: fim } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicio, lt: fim } },
                 select: { dataPagamento: true, valor: true, categoria: true },
             }),
             prisma.contaReceber.findMany({
-                where: { dataVencimento: { gte: inicio, lt: fim } },
+                where: { ...filtroUnidade, dataVencimento: { gte: inicio, lt: fim } },
                 select: { dataVencimento: true, valor: true },
             }),
         ]);
@@ -69,12 +71,13 @@ export const getResultadoMensal = async (req: Request, res: Response): Promise<v
  */
 export const getReceitasPorTipo = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const year = req.query.year ? parseInt(req.query.year as string, 10) : new Date().getFullYear();
         const inicio = new Date(year, 0, 1);
         const fim = new Date(year + 1, 0, 1);
 
         const receitas = await prisma.contaReceber.findMany({
-            where: { dataVencimento: { gte: inicio, lt: fim } },
+            where: { ...filtroUnidade, dataVencimento: { gte: inicio, lt: fim } },
             select: { categoria: true, valor: true },
         });
 
@@ -106,17 +109,18 @@ export const getReceitasPorTipo = async (req: Request, res: Response): Promise<v
  */
 export const getOutrasSaidas = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const year = req.query.year ? parseInt(req.query.year as string, 10) : new Date().getFullYear();
         const inicio = new Date(year, 0, 1);
         const fim = new Date(year + 1, 0, 1);
 
         const [despesas, receitasAgg] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicio, lt: fim } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicio, lt: fim } },
                 select: { categoria: true, valor: true },
             }),
             prisma.contaReceber.aggregate({
-                where: { dataVencimento: { gte: inicio, lt: fim } },
+                where: { ...filtroUnidade, dataVencimento: { gte: inicio, lt: fim } },
                 _sum: { valor: true },
             }),
         ]);

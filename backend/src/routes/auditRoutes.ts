@@ -1,6 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
-import { getAPI } from '../services/contaAzulSyncService';
+import { chavesToken, getAPI } from '../services/contaAzulSyncService';
+import { unidadeDaQuery } from '../utils/unidade';
 import { authMiddleware } from '../middlewares/authMiddleware';
 
 const router = Router();
@@ -16,22 +17,25 @@ router.get('/comparar', authMiddleware, async (req: Request, res: Response): Pro
         const year   = req.query.year ? parseInt(req.query.year as string) : new Date().getFullYear();
         const inicio = `${year}-01-01`;
         const fim    = `${year}-12-31`;
+        // Uma conta por vez (RJ padrão; SP com ?unidade=SP). TODAS não se aplica
+        // à auditoria contra a API e cai no RJ.
+        const unidade = unidadeDaQuery(req);
 
         // ── Banco local ──────────────────────────────────────────
         const [dbRecGrupos, dbDesp, ultimoSync] = await Promise.all([
             prisma.contaReceber.groupBy({
                 by: ['status'],
-                where: { dataVencimento: { gte: new Date(inicio), lte: new Date(fim) } },
+                where: { unidade, dataVencimento: { gte: new Date(inicio), lte: new Date(fim) } },
                 _sum: { valor: true },
                 _count: true,
             }),
             prisma.lancamento.aggregate({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: new Date(inicio), lt: new Date(`${year + 1}-01-01`) } },
+                where: { unidade, tipo: 'DESPESA', dataPagamento: { gte: new Date(inicio), lt: new Date(`${year + 1}-01-01`) } },
                 _sum: { valor: true },
                 _count: true,
             }),
             prisma.appConfig.findFirst({
-                where: { key: 'access_token_rj' },
+                where: { key: chavesToken(unidade).access },
                 select: { updatedAt: true },
             }),
         ]);
@@ -40,7 +44,7 @@ router.get('/comparar', authMiddleware, async (req: Request, res: Response): Pro
         const dbRecTotal = dbRecGrupos.reduce((s, r) => s + (r._sum.valor || 0), 0);
 
         // ── API ao vivo (apenas 1 item para pegar itens_totais) ──
-        const api = await getAPI();
+        const api = await getAPI(unidade);
         await api.tryRefreshToken();
 
         const [liveRec, liveDesp] = await Promise.all([
@@ -56,6 +60,7 @@ router.get('/comparar', authMiddleware, async (req: Request, res: Response): Pro
             success: true,
             data: {
                 ano:  year,
+                unidade,
                 ultimaSincronizacao: ultimoSync?.updatedAt ?? null,
                 fonte: 'api-v2.contaazul.com/v1',
                 receitas: {

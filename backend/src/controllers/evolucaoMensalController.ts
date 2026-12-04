@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -7,12 +8,14 @@ const MESES = ['Jan', 'Fev', 'Mar', 'Abr', 'Mai', 'Jun', 'Jul', 'Ago', 'Set', 'O
 
 export const getEvolucaoMensal = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { year } = req.query;
         const targetYear = year ? parseInt(year as string, 10) : new Date().getFullYear();
         const previousYear = targetYear - 1;
 
         const lancamentos = await prisma.lancamento.findMany({
             where: {
+                ...filtroUnidade,
                 tipo: 'DESPESA',
                 dataPagamento: {
                     gte: new Date(previousYear, 0, 1),

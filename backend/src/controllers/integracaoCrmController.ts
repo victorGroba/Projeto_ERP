@@ -32,15 +32,16 @@ export const getFaturamentoParaCrm = async (req: Request, res: Response) => {
         const desdeParam = typeof req.query.desde === 'string' ? req.query.desde : '';
         const desde = /^\d{4}-\d{2}-\d{2}$/.test(desdeParam) ? new Date(`${desdeParam}T00:00:00-03:00`) : new Date('2025-01-01T00:00:00-03:00');
 
-        const indice = await construirIndiceClientes();
+        const indice = await construirIndiceClientes('RJ');
         const notas = await prisma.notaFiscalServico.findMany({
             where: { dataCompetencia: { gte: desde } },
             orderBy: { dataCompetencia: 'asc' },
         });
         const ultimaImportacao = await prisma.importacaoFiscal.findFirst({ orderBy: { competencia: 'desc' }, select: { competencia: true, createdAt: true } });
         const [notasApi, estadoApi] = await Promise.all([
-            prisma.notaFiscalServicoApi.findMany({ where: { dataCompetencia: { gte: desde } } }),
-            estadoNfseApi(),
+            // Integração do CRM fixa no RJ (o CRM é do laboratório do Rio).
+            prisma.notaFiscalServicoApi.findMany({ where: { unidade: 'RJ', dataCompetencia: { gte: desde } } }),
+            estadoNfseApi('RJ'),
         ]);
         const semZeros = (numero: string) => numero.replace(/^0+/, '');
         const statusApi = new Map(notasApi.map(n => [semZeros(n.numero), n.status]));

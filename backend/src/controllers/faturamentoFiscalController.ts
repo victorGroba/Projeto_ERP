@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { importarFaturamentoFiscal, listarImportacoesFiscais } from '../services/faturamentoFiscalService';
+import { filtroUnidadeDaQuery } from '../utils/unidade';
 
 export async function uploadFaturamentoFiscal(req: Request, res: Response): Promise<void> {
     if (!req.file) {
@@ -25,7 +26,12 @@ export async function uploadFaturamentoFiscal(req: Request, res: Response): Prom
     }
 }
 
-export async function getImportacoesFiscais(_req: Request, res: Response): Promise<void> {
+export async function getImportacoesFiscais(req: Request, res: Response): Promise<void> {
+    // CSV da prefeitura só existe para o RJ (SP fatura só pela API do Conta Azul).
+    if (filtroUnidadeDaQuery(req) === 'SP') {
+        res.json({ success: true, disponivel: false, motivo: 'Sem NFS-e da prefeitura (CSV) para a unidade SP.', importacoes: [] });
+        return;
+    }
     try {
         res.json({ success: true, importacoes: await listarImportacoesFiscais() });
     } catch (error: any) {

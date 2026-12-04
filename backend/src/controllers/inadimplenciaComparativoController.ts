@@ -2,17 +2,19 @@ import { Request, Response } from 'express';
 import { PrismaClient, ContaReceber } from '@prisma/client';
 import { STATUS_PENDENTES } from '../utils/statusReceita';
 import { resolverGruposPorCliente, chaveDevedor } from '../utils/grupoEconomico';
+import { FiltroUnidade, filtroUnidadeDaQuery, whereUnidade } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 
-async function calcularAging(dataInicio: Date, dataFim: Date) {
+async function calcularAging(dataInicio: Date, dataFim: Date, filtro: FiltroUnidade) {
     const hoje = new Date();
     hoje.setHours(0, 0, 0, 0);
 
-    const gruposPorCliente = await resolverGruposPorCliente(prisma);
+    const gruposPorCliente = await resolverGruposPorCliente(prisma, filtro);
 
     const pendentes = await prisma.contaReceber.findMany({
         where: {
+            ...whereUnidade(filtro),
             status: { in: STATUS_PENDENTES },
             dataVencimento: { gte: dataInicio, lte: dataFim },
         },
@@ -70,8 +72,8 @@ export const getComparativoInadimplencia = async (req: Request, res: Response): 
         const fimB    = ateB ? new Date(`${ateB}T23:59:59`) : new Date();
 
         const [resultA, resultB] = await Promise.all([
-            calcularAging(inicioA, fimA),
-            calcularAging(inicioB, fimB),
+            calcularAging(inicioA, fimA, filtroUnidadeDaQuery(req)),
+            calcularAging(inicioB, fimB, filtroUnidadeDaQuery(req)),
         ]);
 
         // Tabela comparativa: merge devedores de ambos os períodos

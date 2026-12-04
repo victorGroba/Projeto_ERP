@@ -177,7 +177,8 @@ export async function importarFaturamentoFiscal(buffer: Buffer, arquivoNome: str
         ? `O totalizador do arquivo (${valorTotalizador.toFixed(2)}) difere da soma das notas ativas (${valorTotal.toFixed(2)}).`
         : undefined;
 
-    const clientes = await prisma.clienteContaAzul.findMany({ select: { documento: true } });
+    // CSV da prefeitura é só do RJ: concilia com o cadastro do RJ.
+    const clientes = await prisma.clienteContaAzul.findMany({ where: { unidade: 'RJ' }, select: { documento: true } });
     const documentosCadastrados = new Set(clientes.map(cliente => digits(cliente.documento)).filter(Boolean));
     const qtdNaoConciliadas = notas.filter(nota => !documentosCadastrados.has(nota.clienteDocumento)).length;
     const notasPorMes = new Map<string, typeof notas>();

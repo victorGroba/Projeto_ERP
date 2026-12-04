@@ -1,7 +1,8 @@
 import { Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { STATUS_PENDENTES } from '../utils/statusReceita';
-import { getAPI } from '../services/contaAzulSyncService';
+import { getAPI, unidadeConectada, unidadesConectadas } from '../services/contaAzulSyncService';
+import { FiltroUnidade, filtroUnidadeDaQuery, Unidade, whereUnidade } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 
@@ -22,16 +23,24 @@ export const getIndicadoresApi = async (req: Request, res: Response): Promise<vo
     const de = (req.query.de as string) || `${hoje.getFullYear()}-${String(hoje.getMonth() + 1).padStart(2, '0')}-01`;
     const ate = (req.query.ate as string) || hoje.toISOString().split('T')[0];
 
+    // RJ (padrao) | SP | TODAS. As secoes ao vivo consultam cada conta do Conta
+    // Azul no escopo (so as conectadas) e somam; as do banco filtram por unidade.
+    const filtro = filtroUnidadeDaQuery(req);
+    const unidadesApi: Unidade[] = filtro === 'TODAS'
+        ? await unidadesConectadas()
+        : (await unidadeConectada(filtro)) ? [filtro] : [];
+
     const [vendas, notasFiscais, cadastros, despesasTendencia, inadimplencia] = await Promise.all([
-        buscarVendas(de, ate),
-        buscarNotasFiscais(),
-        buscarCadastros(),
-        buscarDespesasTendencia(de, ate),
-        buscarInadimplencia(),
+        porUnidades(unidadesApi, u => buscarVendas(de, ate, u), somarVendas),
+        porUnidades(unidadesApi, buscarNotasFiscais, somarNotasFiscais),
+        porUnidades(unidadesApi, buscarCadastros, somarCadastros),
+        buscarDespesasTendencia(de, ate, filtro),
+        buscarInadimplencia(filtro),
     ]);
 
     res.json({
         success: true,
+        unidade: filtro,
         periodo: { de, ate },
         vendas,
         notasFiscais,
@@ -41,9 +50,53 @@ export const getIndicadoresApi = async (req: Request, res: Response): Promise<vo
     });
 };
 
-async function buscarVendas(de: string, ate: string) {
+// Roda a secao ao vivo em cada unidade (em serie: cada conta tem o proprio
+// token) e junta os resultados; uma so unidade devolve o resultado como era.
+async function porUnidades<T extends { disponivel: boolean }>(
+    unidades: Unidade[],
+    buscar: (u: Unidade) => Promise<T>,
+    somar: (partes: T[]) => T,
+): Promise<T | { disponivel: false; erro: string }> {
+    if (unidades.length === 0) return { disponivel: false, erro: 'Unidade não conectada ao Conta Azul' };
+    const partes: T[] = [];
+    for (const u of unidades) partes.push(await buscar(u));
+    if (partes.length === 1) return partes[0];
+    const falha = partes.find(p => !p.disponivel);
+    return falha ?? somar(partes);
+}
+
+const r2 = (v: number) => Math.round(v * 100) / 100;
+
+function somarVendas(partes: any[]) {
+    const total = partes.reduce((a, p) => a + p.total, 0);
+    const quantidade = partes.reduce((a, p) => a + p.quantidade, 0);
+    return {
+        disponivel: true,
+        total: r2(total),
+        quantidade,
+        ticketMedio: quantidade > 0 ? r2(total / quantidade) : 0,
+        truncado: partes.some(p => p.truncado),
+    };
+}
+
+function somarNotasFiscais(partes: any[]) {
+    return { ...partes[0], total: partes.reduce((a, p) => a + p.total, 0) };
+}
+
+function somarCadastros(partes: any[]) {
+    return {
+        disponivel: true,
+        categorias: partes.reduce((a, p) => a + p.categorias, 0),
+        centrosDeCusto: partes.reduce((a, p) => a + p.centrosDeCusto, 0),
+        pessoas: partes.reduce((a, p) => a + p.pessoas, 0),
+        contasFinanceiras: partes.flatMap(p => p.contasFinanceiras),
+        saldoTotalContas: r2(partes.reduce((a, p) => a + p.saldoTotalContas, 0)),
+    };
+}
+
+async function buscarVendas(de: string, ate: string, unidade: Unidade) {
     try {
-        const api = await getAPI();
+        const api = await getAPI(unidade);
         let total = 0;
         let quantidade = 0;
         let pagina = 1;
@@ -73,9 +126,9 @@ async function buscarVendas(de: string, ate: string) {
     }
 }
 
-async function buscarNotasFiscais() {
+async function buscarNotasFiscais(unidade: Unidade) {
     try {
-        const api = await getAPI();
+        const api = await getAPI(unidade);
         const data = await api.getNotasFiscais({ pagina: 1, tamanhoPagina: 1 });
         return {
             disponivel: true,
@@ -88,9 +141,9 @@ async function buscarNotasFiscais() {
     }
 }
 
-async function buscarCadastros() {
+async function buscarCadastros(unidade: Unidade) {
     try {
-        const api = await getAPI();
+        const api = await getAPI(unidade);
         const [categorias, centros, contas, pessoas] = await Promise.all([
             api.getCategorias(1, 1),
             api.getCentrosDeCusto(1, 1),
@@ -106,7 +159,7 @@ async function buscarCadastros() {
             categorias: categorias?.itens_totais ?? 0,
             centrosDeCusto: centros?.itens_totais ?? 0,
             pessoas: pessoas?.totalItems ?? pessoas?.itens_totais ?? 0,
-            contasFinanceiras: listaContas.map((c: any) => ({ nome: c.nome || c.descricao || 'Conta', saldo: c.saldo ?? null })),
+            contasFinanceiras: listaContas.map((c: any) => ({ nome: c.nome || c.descricao || 'Conta', saldo: c.saldo ?? null, unidade })),
             saldoTotalContas: Math.round(saldoTotal * 100) / 100,
         };
     } catch (error: any) {
@@ -117,13 +170,13 @@ async function buscarCadastros() {
 
 // Despesas por categoria/CC — tendência, já sincronizada no banco (Lancamento).
 // Não tem quebra confiável por conta bancária (ver memória "regra_despesas_reais").
-async function buscarDespesasTendencia(de: string, ate: string) {
+async function buscarDespesasTendencia(de: string, ate: string, filtro: FiltroUnidade) {
     try {
         const dataInicio = new Date(`${de}T00:00:00`);
         const dataFim = new Date(`${ate}T23:59:59`);
 
         const despesas = await prisma.lancamento.findMany({
-            where: { tipo: 'DESPESA', dataPagamento: { gte: dataInicio, lte: dataFim } },
+            where: { ...whereUnidade(filtro), tipo: 'DESPESA', dataPagamento: { gte: dataInicio, lte: dataFim } },
             select: { categoria: true, centroDeCusto: true, valor: true },
         });
 
@@ -153,17 +206,17 @@ async function buscarDespesasTendencia(de: string, ate: string) {
     }
 }
 
-async function buscarInadimplencia() {
+async function buscarInadimplencia(filtro: FiltroUnidade) {
     try {
         const hoje = new Date();
         const [emAberto, vencido] = await Promise.all([
             prisma.contaReceber.aggregate({
-                where: { status: { in: STATUS_PENDENTES } },
+                where: { ...whereUnidade(filtro), status: { in: STATUS_PENDENTES } },
                 _sum: { valor: true },
                 _count: true,
             }),
             prisma.contaReceber.aggregate({
-                where: { status: 'Vencido', dataVencimento: { lt: hoje } },
+                where: { ...whereUnidade(filtro), status: 'Vencido', dataVencimento: { lt: hoje } },
                 _sum: { valor: true },
                 _count: true,
             }),

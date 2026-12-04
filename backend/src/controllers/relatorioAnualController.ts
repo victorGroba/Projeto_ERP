@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -55,6 +56,7 @@ const pct = (anterior: number, atual: number) =>
 
 export const getRelatorioAnual = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { de, ate } = req.query;
 
         const inicioAtual = de ? new Date(`${de}T00:00:00Z`) : new Date(Date.UTC(new Date().getFullYear(), 0, 1));
@@ -70,12 +72,12 @@ export const getRelatorioAnual = async (req: Request, res: Response): Promise<vo
 
         const [lancAnterior, lancAtual] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { dataPagamento: { gte: inicioAnterior, lte: fimAnterior } },
-                select: { tipo: true, categoria: true, centroDeCusto: true, valor: true },
+                where: { ...filtroUnidade, dataPagamento: { gte: inicioAnterior, lte: fimAnterior } },
+                select: { unidade: true, tipo: true, categoria: true, centroDeCusto: true, valor: true },
             }),
             prisma.lancamento.findMany({
-                where: { dataPagamento: { gte: inicioAtual, lte: fimAtual } },
-                select: { tipo: true, categoria: true, centroDeCusto: true, valor: true },
+                where: { ...filtroUnidade, dataPagamento: { gte: inicioAtual, lte: fimAtual } },
+                select: { unidade: true, tipo: true, categoria: true, centroDeCusto: true, valor: true },
             }),
         ]);
 
@@ -115,7 +117,9 @@ export const getRelatorioAnual = async (req: Request, res: Response): Promise<vo
         const processDespesas = (items: typeof lancAnterior, periodo: 'anterior' | 'atual') => {
             items.filter(l => l.tipo === 'DESPESA').forEach(l => {
                 const cat = l.categoria || 'Sem Categoria';
-                const destinacao = classificaDestinacao(cat);
+                // As listas de destinação são regra do Daniel para o RJ; SP segue
+                // tudo como operacional até ele decidir (docs/unidade-sao-paulo.md).
+                const destinacao = l.unidade === 'RJ' ? classificaDestinacao(cat) : null;
                 if (destinacao) {
                     if (!destinacaoMap[destinacao][cat]) destinacaoMap[destinacao][cat] = { anterior: 0, atual: 0 };
                     destinacaoMap[destinacao][cat][periodo] += l.valor;

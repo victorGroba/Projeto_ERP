@@ -2,6 +2,7 @@ import { PrismaClient } from '@prisma/client';
 import { STATUS_RECEITA } from '../utils/statusReceita';
 import { ContaAzulAPI } from './contaAzulApi';
 import { distribuirParcelaPorRateio, LinhaRateio, SEM_CENTRO_DE_CUSTO } from './rateioDespesas';
+import { sufixoChave, Unidade, UNIDADES } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 
@@ -40,41 +41,96 @@ function valorPagoDoItem(item: any): number {
     return Math.abs(item.total || item.valor || 0);
 }
 
-export async function getAPI(): Promise<ContaAzulAPI> {
+// Chaves dos tokens no AppConfig por unidade (RJ mantém as chaves históricas).
+export const chavesToken = (unidade: Unidade) => ({
+    access: `access_token_${unidade.toLowerCase()}`,
+    refresh: `refresh_token_${unidade.toLowerCase()}`,
+});
+
+/**
+ * Client ID/secret do app OAuth da unidade. SP usa os próprios se existirem
+ * (CONTA_AZUL_CLIENT_ID_SP/_SECRET_SP); senão, o mesmo app do RJ — a
+ * expectativa é que um app só autorize as duas contas.
+ */
+export function credenciaisApp(unidade: Unidade): { clientId: string; clientSecret: string } {
+    const rj = {
+        clientId: process.env.CONTA_AZUL_CLIENT_ID_RJ || '',
+        clientSecret: process.env.CONTA_AZUL_CLIENT_SECRET_RJ || '',
+    };
+    if (unidade === 'RJ') return rj;
+    const idSp = process.env.CONTA_AZUL_CLIENT_ID_SP;
+    const secretSp = process.env.CONTA_AZUL_CLIENT_SECRET_SP;
+    return idSp && secretSp ? { clientId: idSp, clientSecret: secretSp } : rj;
+}
+
+// Unidade de cada cliente criado por getAPI: persistTokens grava sempre na
+// chave da unidade certa, sem depender do chamador repassar a unidade (um
+// cliente de SP gravando nas chaves do RJ derrubaria a conexão do RJ).
+const unidadeDoCliente = new WeakMap<ContaAzulAPI, Unidade>();
+
+export async function getAPI(unidade: Unidade = 'RJ'): Promise<ContaAzulAPI> {
+    const chaves = chavesToken(unidade);
     const [accessCfg, refreshCfg] = await Promise.all([
-        prisma.appConfig.findUnique({ where: { key: 'access_token_rj' } }),
-        prisma.appConfig.findUnique({ where: { key: 'refresh_token_rj' } }),
+        prisma.appConfig.findUnique({ where: { key: chaves.access } }),
+        prisma.appConfig.findUnique({ where: { key: chaves.refresh } }),
     ]);
+    // Tokens por variável de ambiente só existem (historicamente) para o RJ.
+    const envAccess = unidade === 'RJ' ? process.env.CONTA_AZUL_ACCESS_TOKEN_RJ : undefined;
+    const envRefresh = unidade === 'RJ' ? process.env.CONTA_AZUL_REFRESH_TOKEN_RJ : undefined;
+    const { clientId, clientSecret } = credenciaisApp(unidade);
 
     // Toda renovação de token feita por este cliente já é gravada no banco na
     // hora (ver onTokensRenovados em ContaAzulAPI) — não depende do chamador
     // lembrar de chamar persistTokens nem de o trabalho terminar sem erro.
-    return new ContaAzulAPI(
-        accessCfg?.value || process.env.CONTA_AZUL_ACCESS_TOKEN_RJ || '',
-        refreshCfg?.value || process.env.CONTA_AZUL_REFRESH_TOKEN_RJ || '',
-        process.env.CONTA_AZUL_CLIENT_ID_RJ || '',
-        process.env.CONTA_AZUL_CLIENT_SECRET_RJ || '',
-        gravarTokens,
+    // O refresh token gira a cada renovação: cada unidade grava o seu par.
+    const api = new ContaAzulAPI(
+        accessCfg?.value || envAccess || '',
+        refreshCfg?.value || envRefresh || '',
+        clientId,
+        clientSecret,
+        (access, refresh) => gravarTokens(unidade, access, refresh),
     );
+    unidadeDoCliente.set(api, unidade);
+    return api;
 }
 
-async function gravarTokens(accessToken: string, refreshToken: string): Promise<void> {
+export async function gravarTokens(unidade: Unidade, accessToken: string, refreshToken: string): Promise<void> {
+    const chaves = chavesToken(unidade);
     await Promise.all([
         prisma.appConfig.upsert({
-            where: { key: 'access_token_rj' },
+            where: { key: chaves.access },
             update: { value: accessToken },
-            create: { key: 'access_token_rj', value: accessToken },
+            create: { key: chaves.access, value: accessToken },
         }),
         prisma.appConfig.upsert({
-            where: { key: 'refresh_token_rj' },
+            where: { key: chaves.refresh },
             update: { value: refreshToken },
-            create: { key: 'refresh_token_rj', value: refreshToken },
+            create: { key: chaves.refresh, value: refreshToken },
         }),
     ]);
 }
 
 export async function persistTokens(api: ContaAzulAPI): Promise<void> {
-    await gravarTokens(api.getAccessToken(), api.getRefreshTokenValue());
+    const unidade = unidadeDoCliente.get(api);
+    if (!unidade) throw new Error('persistTokens: cliente da API não foi criado por getAPI (unidade desconhecida).');
+    await gravarTokens(unidade, api.getAccessToken(), api.getRefreshTokenValue());
+}
+
+/**
+ * Unidade conectada = tem refresh token salvo. O RJ conta sempre como
+ * conectado (comportamento histórico: sem token o sync roda e falha com erro
+ * visível); SP sem token é simplesmente pulado, sem erro.
+ */
+export async function unidadeConectada(unidade: Unidade): Promise<boolean> {
+    if (unidade === 'RJ') return true;
+    const cfg = await prisma.appConfig.findUnique({ where: { key: chavesToken(unidade).refresh } });
+    return !!cfg?.value;
+}
+
+export async function unidadesConectadas(): Promise<Unidade[]> {
+    const conectadas: Unidade[] = [];
+    for (const u of UNIDADES) if (await unidadeConectada(u)) conectadas.push(u);
+    return conectadas;
 }
 
 // A API retorna apenas 'RECEBIDO' (pago) e 'EM_ABERTO' (aberto).
@@ -120,13 +176,14 @@ async function paginateAll(fetchFn: (page: number) => Promise<any>, onProgress?:
 // ── Progresso do sync em andamento (pra UI mostrar "X de Y — tempo estimado") ──
 interface SyncProgress {
     modo: string;
+    unidade?: Unidade;
     iniciadoEm: number;
     despesas: { processados: number; total: number };
     receitas: { processados: number; total: number };
 }
 let progressoAtual: SyncProgress | null = null;
 
-export function getSyncStatus(): { emAndamento: boolean; modo?: string; processados?: number; total?: number; elapsedMs?: number; etaMs?: number | null } {
+export function getSyncStatus(): { emAndamento: boolean; modo?: string; unidade?: Unidade; processados?: number; total?: number; elapsedMs?: number; etaMs?: number | null } {
     if (!progressoAtual) return { emAndamento: false };
 
     const processados = progressoAtual.despesas.processados + progressoAtual.receitas.processados;
@@ -141,7 +198,7 @@ export function getSyncStatus(): { emAndamento: boolean; modo?: string; processa
         etaMs = Math.max(0, Math.round((total! - processados) / taxaPorMs));
     }
 
-    return { emAndamento: true, modo: progressoAtual.modo, processados, total, elapsedMs, etaMs };
+    return { emAndamento: true, modo: progressoAtual.modo, unidade: progressoAtual.unidade, processados, total, elapsedMs, etaMs };
 }
 
 function dateStr(d: Date): string {
@@ -268,7 +325,7 @@ function logDiagnosticoValores(items: any[]): void {
 // então o vencimento largo e o período de pagamento viram janelas de até 1 ano,
 // e buscamos cada combinação. Janelas sem título custam só 1 requisição.
 const VENCIMENTO_ANCORA_INICIO = '2015-01-01'; // bem anterior a qualquer dado real do sistema
-async function syncDespesas(api: ContaAzulAPI, inicio: string, fim: string, replace: boolean): Promise<number> {
+async function syncDespesas(api: ContaAzulAPI, unidade: Unidade, inicio: string, fim: string, replace: boolean): Promise<number> {
     const vencimentoFimLargo = `${Number(fim.slice(0, 4)) + 1}-12-31`;
     const janelasVencimento = janelasDeDatas(VENCIMENTO_ANCORA_INICIO, vencimentoFimLargo);
     const janelas = janelasDeDatas(inicio, fim).flatMap(pagamento =>
@@ -288,7 +345,7 @@ async function syncDespesas(api: ContaAzulAPI, inicio: string, fim: string, repl
     );
 
     if (items.length === 0) {
-        console.log('[Sync] Nenhuma despesa retornada pela API.');
+        console.log(`[Sync][${unidade}] Nenhuma despesa retornada pela API.`);
         return 0;
     }
 
@@ -306,6 +363,7 @@ async function syncDespesas(api: ContaAzulAPI, inicio: string, fim: string, repl
         if (valorTotal <= 0) continue;
 
         const base = {
+            unidade,
             tipo: 'DESPESA',
             descricao: item.descricao || 'Sem descrição',
             contaBancaria: item.conta_financeira?.nome || 'N/A',
@@ -354,22 +412,23 @@ async function syncDespesas(api: ContaAzulAPI, inicio: string, fim: string, repl
         }
     }
 
-    console.log(`[Sync] Despesas: ${records.length}/${items.length} títulos quitados (de um total de ${items.length} buscados no período).`);
+    console.log(`[Sync][${unidade}] Despesas: ${records.length}/${items.length} títulos quitados (de um total de ${items.length} buscados no período).`);
     console.log(`[Sync] Despesas com rateio: ${usaramDetalhe} distribuídas pelo detalhe da parcela, ${cairamNoFallback} no fallback (divisão igual por CC).`);
 
+    // Limpeza SEMPRE restrita à unidade sincronizada: sync de SP nunca apaga RJ.
     if (replace) {
-        await prisma.lancamento.deleteMany({ where: { tipo: 'DESPESA' } });
+        await prisma.lancamento.deleteMany({ where: { unidade, tipo: 'DESPESA' } });
     } else {
         // Incremental: remove só o período buscado antes de re-inserir
         await prisma.lancamento.deleteMany({
-            where: { tipo: 'DESPESA', dataPagamento: { gte: new Date(inicio), lte: new Date(fim) } }
+            where: { unidade, tipo: 'DESPESA', dataPagamento: { gte: new Date(inicio), lte: new Date(fim) } }
         });
     }
     if (records.length > 0) await prisma.lancamento.createMany({ data: records });
     return records.length;
 }
 
-async function syncReceitas(api: ContaAzulAPI, inicio: string, fim: string, replace: boolean): Promise<number> {
+async function syncReceitas(api: ContaAzulAPI, unidade: Unidade, inicio: string, fim: string, replace: boolean): Promise<number> {
     const items = await paginateJanelas(
         janelasDeDatas(inicio, fim),
         ([de, ate], page) => api.getContasAReceber({ dataVencimentoInicio: de, dataVencimentoFim: ate, pagina: page, tamanhoPagina: 10 }),
@@ -377,7 +436,7 @@ async function syncReceitas(api: ContaAzulAPI, inicio: string, fim: string, repl
     );
 
     if (items.length === 0) {
-        console.log('[Sync] Nenhuma receita retornada pela API.');
+        console.log(`[Sync][${unidade}] Nenhuma receita retornada pela API.`);
         return 0;
     }
 
@@ -389,6 +448,7 @@ async function syncReceitas(api: ContaAzulAPI, inicio: string, fim: string, repl
             const valorPago = Math.abs(item.pago ?? (statusApi === 'RECEBIDO' ? valorTotal : 0));
             const valorAberto = Math.abs(item.nao_pago ?? Math.max(valorTotal - valorPago, 0));
             return {
+                unidade,
                 clienteId: item.cliente?.id || item.cliente?.uuid || item.id_cliente || null,
                 cliente: item.cliente?.nome || 'Sem cliente',
                 grupo: item.centros_de_custo?.[0]?.nome || 'Sem Grupo',
@@ -411,30 +471,31 @@ async function syncReceitas(api: ContaAzulAPI, inicio: string, fim: string, repl
         .filter((r: any) => r.valorTotal > 0);
 
     if (replace) {
-        await prisma.contaReceber.deleteMany();
+        await prisma.contaReceber.deleteMany({ where: { unidade } });
     } else {
         await prisma.contaReceber.deleteMany({
-            where: { dataVencimento: { gte: new Date(inicio), lte: new Date(fim) } }
+            where: { unidade, dataVencimento: { gte: new Date(inicio), lte: new Date(fim) } }
         });
     }
     if (records.length > 0) await prisma.contaReceber.createMany({ data: records });
     return records.length;
 }
 
-async function syncSaldosBancarios(api: ContaAzulAPI): Promise<number> {
+async function syncSaldosBancarios(api: ContaAzulAPI, unidade: Unidade): Promise<number> {
     const data = await api.getContasFinanceiras();
     const items = data?.itens || [];
 
     if (items.length === 0) {
-        console.log('[Sync] Nenhuma conta financeira retornada pela API.');
+        console.log(`[Sync][${unidade}] Nenhuma conta financeira retornada pela API.`);
         return 0;
     }
 
     const hoje = new Date();
     const inicioMes = new Date(hoje.getFullYear(), hoje.getMonth(), 1);
-    await prisma.saldoBancario.deleteMany({ where: { data: { gte: inicioMes } } });
+    await prisma.saldoBancario.deleteMany({ where: { unidade, data: { gte: inicioMes } } });
 
     const records = items.map((item: any) => ({
+        unidade,
         instituicao: item.nome || item.descricao || 'Conta',
         saldo: item.saldo ?? 0,
         data: hoje,
@@ -455,24 +516,25 @@ const CHAVE_ULTIMO_SYNC = 'ultimo_sync_ok';
  * token expirou, o sync parou de rodar e o dashboard seguiu exibindo numeros de
  * dois meses antes com a mesma cara de dado fresco.
  */
-async function registrarSyncOk(modo: string, janela: string): Promise<void> {
+async function registrarSyncOk(unidade: Unidade, modo: string, janela: string): Promise<void> {
     const valor = JSON.stringify({ em: new Date().toISOString(), modo, janela });
+    const key = CHAVE_ULTIMO_SYNC + sufixoChave(unidade); // RJ: 'ultimo_sync_ok'; SP: 'ultimo_sync_ok_sp'
     await prisma.appConfig.upsert({
-        where:  { key: CHAVE_ULTIMO_SYNC },
+        where:  { key },
         update: { value: valor },
-        create: { key: CHAVE_ULTIMO_SYNC, value: valor },
+        create: { key, value: valor },
     });
 }
 
-export async function getUltimoSyncOk(): Promise<{ em: string; modo: string; janela?: string } | null> {
-    const registro = await prisma.appConfig.findUnique({ where: { key: CHAVE_ULTIMO_SYNC } });
+export async function getUltimoSyncOk(unidade: Unidade = 'RJ'): Promise<{ em: string; modo: string; janela?: string } | null> {
+    const registro = await prisma.appConfig.findUnique({ where: { key: CHAVE_ULTIMO_SYNC + sufixoChave(unidade) } });
     if (registro) {
         try { return JSON.parse(registro.value); } catch { /* valor corrompido: cai no fallback */ }
     }
     // Bases que sincronizaram antes deste registro existir: usa a gravacao mais
     // recente vinda da API como aproximacao, em vez de dizer "nunca sincronizado".
     const ultimo = await prisma.contaReceber.findFirst({
-        where:   { importacaoId: null },
+        where:   { importacaoId: null, unidade },
         orderBy: { createdAt: 'desc' },
         select:  { createdAt: true },
     });
@@ -526,11 +588,11 @@ export async function comTravaDeSync<T>(modo: string, fn: () => Promise<T>): Pro
 // do usuário destravaria na hora e colidiria com esses syncs órfãos ainda
 // fazendo deleteMany/createMany nas mesmas tabelas. allSettled garante que só
 // saímos daqui (e só liberamos a trava) depois que os 3 realmente terminaram.
-async function executarTresSyncs(api: ContaAzulAPI, inicio: string, fim: string, replace: boolean): Promise<{ despesas: number; receitas: number; saldos: number }> {
+async function executarTresSyncs(api: ContaAzulAPI, unidade: Unidade, inicio: string, fim: string, replace: boolean): Promise<{ despesas: number; receitas: number; saldos: number }> {
     const resultados = await Promise.allSettled([
-        syncDespesas(api, inicio, fim, replace),
-        syncReceitas(api, inicio, fim, replace),
-        syncSaldosBancarios(api),
+        syncDespesas(api, unidade, inicio, fim, replace),
+        syncReceitas(api, unidade, inicio, fim, replace),
+        syncSaldosBancarios(api, unidade),
     ]);
 
     const falhas = resultados.filter((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -542,84 +604,105 @@ async function executarTresSyncs(api: ContaAzulAPI, inicio: string, fim: string,
     return { despesas, receitas, saldos };
 }
 
-// Modo incremental: últimos 60 dias + próximos 90 (rápido, ~200-400 registros)
-export async function runIncrementalSync(): Promise<{ success: boolean; message: string; details?: any }> {
-    const bloqueado = iniciarSync('incremental');
+type ResultadoSync = { success: boolean; message: string; details?: any };
+
+/**
+ * Roda o mesmo sync para cada unidade pedida (ou todas as conectadas),
+ * em série e sob uma trava só — dois refreshes de token em paralelo
+ * invalidariam um ao outro. Falha numa unidade não impede a outra.
+ *
+ * Compatibilidade: `details` mantém no topo os números da primeira unidade
+ * (RJ, quando incluída), que é o que o frontend atual lê; o resultado de cada
+ * unidade vem em `details.porUnidade`.
+ */
+async function rodarPorUnidade(
+    modo: string,
+    unidade: Unidade | undefined,
+    janela: () => { inicio: string; fim: string },
+    replace: boolean,
+    mensagemOk: string,
+): Promise<ResultadoSync> {
+    const bloqueado = iniciarSync(modo);
     if (bloqueado) return bloqueado;
     try {
-        console.log('[Sync] ⚡ Iniciando sincronização incremental...');
-        const api = await getAPI();
-        await api.tryRefreshToken();
+        const alvo = unidade ? [unidade] : await unidadesConectadas();
+        if (unidade && !(await unidadeConectada(unidade))) {
+            return { success: false, message: `A unidade ${unidade} não está conectada ao Conta Azul.` };
+        }
+        const { inicio, fim } = janela();
+        const porUnidade: Record<string, any> = {};
+        const erros: string[] = [];
 
-        const hoje = new Date();
-        const inicio = dateStr(new Date(hoje.getTime() - 60 * 24 * 60 * 60 * 1000));  // 60 dias atrás
-        const fim    = dateStr(new Date(hoje.getTime() + 90 * 24 * 60 * 60 * 1000));  // 90 dias à frente
+        for (const u of alvo) {
+            progressoAtual = {
+                modo,
+                unidade: u,
+                iniciadoEm: Date.now(),
+                despesas: { processados: 0, total: Infinity },
+                receitas: { processados: 0, total: Infinity },
+            };
+            try {
+                console.log(`[Sync][${u}] Iniciando sincronização ${modo} (${inicio} → ${fim})...`);
+                const api = await getAPI(u);
+                await api.tryRefreshToken();
+                const { despesas, receitas, saldos } = await executarTresSyncs(api, u, inicio, fim, replace);
+                await persistTokens(api);
+                const details = { despesas, receitas, saldos, modo: modoDetalhe(modo), janela: `${inicio} → ${fim}`, unidade: u };
+                await registrarSyncOk(u, details.modo, details.janela);
+                console.log(`[Sync][${u}] ✅ Concluído:`, details);
+                porUnidade[u] = details;
+            } catch (error: any) {
+                console.error(`[Sync][${u}] ❌ Falha:`, error.message);
+                porUnidade[u] = { erro: error.message || 'Erro desconhecido' };
+                erros.push(`${u}: ${error.message || 'Erro desconhecido'}`);
+            }
+        }
 
-        const { despesas, receitas, saldos } = await executarTresSyncs(api, inicio, fim, false);
-
-        await persistTokens(api);
-        const details = { despesas, receitas, saldos, modo: 'incremental', janela: `${inicio} → ${fim}` };
-        await registrarSyncOk(details.modo, details.janela);
-        console.log('[Sync] ✅ Incremental concluído:', details);
-        return { success: true, message: 'Sincronização incremental concluída!', details };
-    } catch (error: any) {
-        console.error('[Sync] ❌ Falha:', error.message);
-        return { success: false, message: error.message || 'Erro desconhecido' };
+        const primeira = porUnidade[alvo[0]];
+        const details = { ...(primeira && !primeira.erro ? primeira : {}), porUnidade };
+        if (erros.length > 0) {
+            // Mensagem sem prefixo quando só o RJ rodou: idêntica à de antes.
+            const message = alvo.length === 1 ? erros[0].replace(/^[A-Z]{2}: /, '') : erros.join(' | ');
+            return { success: false, message, details };
+        }
+        return { success: true, message: mensagemOk, details };
     } finally {
         finalizarSync();
     }
+}
+
+function modoDetalhe(modo: string): string {
+    if (modo === 'incremental') return 'incremental';
+    if (modo === 'período específico') return 'custom';
+    return 'full';
+}
+
+// Modo incremental: últimos 60 dias + próximos 90 (rápido, ~200-400 registros)
+export async function runIncrementalSync(unidade?: Unidade): Promise<ResultadoSync> {
+    return rodarPorUnidade('incremental', unidade, () => {
+        const hoje = new Date();
+        return {
+            inicio: dateStr(new Date(hoje.getTime() - 60 * 24 * 60 * 60 * 1000)),  // 60 dias atrás
+            fim:    dateStr(new Date(hoje.getTime() + 90 * 24 * 60 * 60 * 1000)),  // 90 dias à frente
+        };
+    }, false, 'Sincronização incremental concluída!');
 }
 
 // Modo período específico: janela escolhida pelo usuário (ex.: reprocessar um mês
 // depois de corrigir um centro de custo no Conta Azul). Mesmo comportamento do
 // incremental — deleta e reinsere só a janela pedida — mas com datas livres.
-export async function runCustomSync(inicio: string, fim: string): Promise<{ success: boolean; message: string; details?: any }> {
-    const bloqueado = iniciarSync('período específico');
-    if (bloqueado) return bloqueado;
-    try {
-        console.log(`[Sync] 🗓️ Iniciando sincronização de período (${inicio} → ${fim})...`);
-        const api = await getAPI();
-        await api.tryRefreshToken();
-
-        const { despesas, receitas, saldos } = await executarTresSyncs(api, inicio, fim, false);
-
-        await persistTokens(api);
-        const details = { despesas, receitas, saldos, modo: 'custom', janela: `${inicio} → ${fim}` };
-        await registrarSyncOk(details.modo, details.janela);
-        console.log('[Sync] ✅ Período concluído:', details);
-        return { success: true, message: 'Sincronização do período concluída!', details };
-    } catch (error: any) {
-        console.error('[Sync] ❌ Falha:', error.message);
-        return { success: false, message: error.message || 'Erro desconhecido' };
-    } finally {
-        finalizarSync();
-    }
+export async function runCustomSync(inicio: string, fim: string, unidade?: Unidade): Promise<ResultadoSync> {
+    return rodarPorUnidade('período específico', unidade, () => ({ inicio, fim }), false, 'Sincronização do período concluída!');
 }
 
-// Modo full: 2 anos completos (histórico para os relatórios comparativos — pode levar alguns minutos)
-export async function runFullSync(): Promise<{ success: boolean; message: string; details?: any }> {
-    const bloqueado = iniciarSync('completa (2 anos)');
-    if (bloqueado) return bloqueado;
-    try {
-        console.log('[Sync] 🔄 Iniciando sincronização completa (2 anos)...');
-        const api = await getAPI();
-        await api.tryRefreshToken();
-
+// Modo full: 2 anos completos (histórico para os relatórios comparativos — pode levar alguns minutos).
+// O "replace" apaga só os dados da própria unidade (ver syncDespesas/syncReceitas).
+export async function runFullSync(unidade?: Unidade): Promise<ResultadoSync> {
+    return rodarPorUnidade('completa (2 anos)', unidade, () => {
         const hoje = new Date();
-        const inicio = `${hoje.getFullYear() - 1}-01-01`;   // início do ano anterior
-        const fim    = `${hoje.getFullYear() + 1}-12-31`;   // fim do próximo ano
-
-        const { despesas, receitas, saldos } = await executarTresSyncs(api, inicio, fim, true);
-
-        await persistTokens(api);
-        const details = { despesas, receitas, saldos, modo: 'full', janela: `${inicio} → ${fim}` };
-        await registrarSyncOk(details.modo, details.janela);
-        console.log('[Sync] ✅ Full concluído:', details);
-        return { success: true, message: 'Sincronização completa concluída!', details };
-    } catch (error: any) {
-        console.error('[Sync] ❌ Falha:', error.message);
-        return { success: false, message: error.message || 'Erro desconhecido' };
-    } finally {
-        finalizarSync();
-    }
+        return {
+            inicio: `${hoje.getFullYear() - 1}-01-01`,   // início do ano anterior
+            fim:    `${hoje.getFullYear() + 1}-12-31`,   // fim do próximo ano
+        };
+    }, true, 'Sincronização completa concluída!');
 }

@@ -2,6 +2,8 @@ import { Request, Response } from 'express';
 import { PrismaClient } from '@prisma/client';
 import { STATUS_RECEITA } from '../utils/statusReceita';
 import { sincronizarClientes } from '../services/clientesService';
+import { unidadeConectada, unidadesConectadas } from '../services/contaAzulSyncService';
+import { FiltroUnidade, filtroUnidadeDaQuery, Unidade, unidadeOpcionalDaQuery, UNIDADES } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 
@@ -32,8 +34,14 @@ function codigoDestinoAlias(documento: string | null | undefined, nome: string |
 // Indice do cadastro Conta Azul usado tanto na visao de clientes quanto na
 // composicao de servicos, para resolver qual cadastro (e portanto qual
 // `codigo`/grupo) corresponde a uma nota fiscal pelo documento ou nome do tomador.
-export async function construirIndiceClientes() {
-    const clientes = await prisma.clienteContaAzul.findMany({ orderBy: [{ codigo: 'asc' }, { nome: 'asc' }] });
+// Padrao RJ: a integracao do CRM e as NFS-e do CSV da prefeitura sao so do RJ.
+// Com TODAS o indice mistura as unidades — use um indice por unidade quando o
+// casamento por nome/documento precisa respeitar a unidade do registro.
+export async function construirIndiceClientes(unidade: FiltroUnidade = 'RJ') {
+    const clientes = await prisma.clienteContaAzul.findMany({
+        where: unidade === 'TODAS' ? {} : { unidade },
+        orderBy: [{ codigo: 'asc' }, { nome: 'asc' }],
+    });
     const porDocumento = new Map<string, typeof clientes[number]>();
     const porNome = new Map<string, typeof clientes[number]>();
     const porCodigo = new Map<string, typeof clientes[number]>();
@@ -103,7 +111,14 @@ export function getClientesSyncStatus(_req: Request, res: Response): void {
     res.json(clientesSyncStatus);
 }
 
-export async function syncClientes(_req: Request, res: Response): Promise<void> {
+// `unidade` (RJ | SP) sincroniza so aquela conta; sem o parametro, todas as
+// conectadas, em serie (SP sem token e pulada).
+export async function syncClientes(req: Request, res: Response): Promise<void> {
+    const unidadePedida = unidadeOpcionalDaQuery(req);
+    if (unidadePedida && !(await unidadeConectada(unidadePedida))) {
+        res.status(400).json({ success: false, message: `A unidade ${unidadePedida} não está conectada ao Conta Azul.` });
+        return;
+    }
     if (clientesSyncStatus.emAndamento) {
         res.status(202).json({ success: true, message: 'A sincronização de clientes já está em andamento.', ...clientesSyncStatus });
         return;
@@ -120,9 +135,20 @@ export async function syncClientes(_req: Request, res: Response): Promise<void> 
     // detalhes de cada cliente são consultados em segundo plano.
     res.status(202).json({ success: true, message: 'Sincronização de clientes iniciada.', ...clientesSyncStatus });
 
-    void sincronizarClientes((processados, total) => {
-        clientesSyncStatus = { ...clientesSyncStatus, processados, total };
-    }).then(result => {
+    const sincronizarUnidades = async () => {
+        const alvo: Unidade[] = unidadePedida ? [unidadePedida] : await unidadesConectadas();
+        const total = { quantidade: 0, comCodigo: 0 };
+        for (const unidade of alvo) {
+            const r = await sincronizarClientes((processados, totalUnidade) => {
+                clientesSyncStatus = { ...clientesSyncStatus, processados, total: totalUnidade };
+            }, unidade);
+            total.quantidade += r.quantidade;
+            total.comCodigo += r.comCodigo;
+        }
+        return total;
+    };
+
+    void sincronizarUnidades().then(result => {
         const message = `${result.quantidade} cadastros sincronizados; ${result.comCodigo} com código.`;
         clientesSyncStatus = {
             ...clientesSyncStatus,
@@ -163,6 +189,13 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
         return;
     }
 
+    // RJ (padrao) | SP | TODAS. O CSV da prefeitura (faturamento bruto) so existe
+    // para o RJ: com SP o faturamento fica vazio e sinalizado — nunca se completa
+    // com o valor da API, que e liquido (regra bruto x liquido).
+    const filtro = filtroUnidadeDaQuery(req);
+    const unidadesNoEscopo: Unidade[] = filtro === 'TODAS' ? [...UNIDADES] : [filtro];
+    const fiscalDisponivel = unidadesNoEscopo.includes('RJ');
+
     try {
         const selectNota = {
             numero: true,
@@ -173,10 +206,12 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
             valorIR: true,
             dataCompetencia: true,
         } as const;
-        const [{ clientes, porId, porNome, cadastroPorAlias, cadastroNotaFiscal }, titulos, notasFiscais, notasAnteriores, importacoesFiscais] = await Promise.all([
-            construirIndiceClientes(),
+        const semNotas = Promise.resolve([] as Awaited<ReturnType<typeof prisma.notaFiscalServico.findMany<{ select: typeof selectNota }>>>);
+        const [indices, titulos, notasFiscais, notasAnteriores, importacoesFiscais] = await Promise.all([
+            Promise.all(unidadesNoEscopo.map(async u => [u, await construirIndiceClientes(u)] as const)).then(l => new Map(l)),
             prisma.contaReceber.findMany({
                 where: {
+                    ...(filtro === 'TODAS' ? {} : { unidade: filtro }),
                     OR: [
                         // Faturamento bruto pertence ao periodo de emissao/competencia,
                         // independentemente de quando venceu ou foi recebido.
@@ -187,6 +222,7 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
                     ],
                 },
                 select: {
+                    unidade: true,
                     clienteId: true,
                     cliente: true,
                     valor: true,
@@ -196,20 +232,24 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
                     status: true,
                 },
             }),
-            prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de, lte: ate } }, select: selectNota }),
-            prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de2, lte: ate2 } }, select: selectNota }),
-            prisma.importacaoFiscal.findMany({ orderBy: { competencia: 'desc' } }),
+            fiscalDisponivel ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de, lte: ate } }, select: selectNota }) : semNotas,
+            fiscalDisponivel ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de2, lte: ate2 } }, select: selectNota }) : semNotas,
+            fiscalDisponivel ? prisma.importacaoFiscal.findMany({ orderBy: { competencia: 'desc' } }) : Promise.resolve([]),
         ]);
+        const clientes = [...indices.values()].flatMap(i => i.clientes);
+        // As NFS-e do CSV sao do RJ: casam sempre com o cadastro do RJ.
+        const cadastroNotaFiscal = (documento: string, nome: string) =>
+            indices.get('RJ')?.cadastroNotaFiscal(documento, nome);
 
         type LinhaCliente = {
-            id: string; codigo: string | null; nome: string; nomeEmpresa: string | null;
+            unidade: Unidade; id: string; codigo: string | null; nome: string; nomeEmpresa: string | null;
             documento: string | null; email: string | null; cidade: string | null; uf: string | null;
             ativo: boolean; faturamento: number; recebido: number; aberto: number; titulos: number;
             impostos: number; faturamentoAnterior: number; titulosAnterior: number; impostosAnterior: number;
         };
         const linhas = new Map<string, LinhaCliente>();
         clientes.forEach(c => linhas.set(c.id, {
-            id: c.id, codigo: c.codigo, nome: c.nome, nomeEmpresa: c.nomeEmpresa,
+            unidade: c.unidade as Unidade, id: c.id, codigo: c.codigo, nome: c.nome, nomeEmpresa: c.nomeEmpresa,
             documento: c.documento, email: c.email, cidade: c.cidade, uf: c.uf, ativo: c.ativo,
             faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
             faturamentoAnterior: 0, titulosAnterior: 0, impostosAnterior: 0,
@@ -218,12 +258,15 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
         const mesesImportados = new Set(importacoesFiscais.map(item => monthKey(item.competencia)));
 
         titulos.forEach(titulo => {
+            // Cada titulo casa com o cadastro da propria unidade.
+            const unidadeTitulo = titulo.unidade as Unidade;
+            const { porId, porNome, cadastroPorAlias } = indices.get(unidadeTitulo)!;
             const cadastroOriginal = (titulo.clienteId && porId.get(titulo.clienteId)) || porNome.get(normalize(titulo.cliente));
             const cadastro = cadastroPorAlias(cadastroOriginal?.documento, cadastroOriginal?.nome || titulo.cliente)
                 || cadastroOriginal;
-            const key = cadastro?.id || `nao-vinculado:${normalize(titulo.cliente)}`;
+            const key = cadastro?.id || `nao-vinculado:${unidadeTitulo}:${normalize(titulo.cliente)}`;
             if (!linhas.has(key)) linhas.set(key, {
-                id: key, codigo: null, nome: titulo.cliente, nomeEmpresa: null,
+                unidade: unidadeTitulo, id: key, codigo: null, nome: titulo.cliente, nomeEmpresa: null,
                 documento: null, email: null, cidade: null, uf: null, ativo: true,
                 faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
                 faturamentoAnterior: 0, titulosAnterior: 0, impostosAnterior: 0,
@@ -240,7 +283,7 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
             const cadastro = cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome);
             const key = cadastro?.id || `nao-vinculado-fiscal:${nota.clienteDocumento || normalize(nota.clienteNome)}`;
             if (!linhas.has(key)) linhas.set(key, {
-                id: key, codigo: null, nome: nota.clienteNome, nomeEmpresa: null,
+                unidade: 'RJ', id: key, codigo: null, nome: nota.clienteNome, nomeEmpresa: null,
                 documento: nota.clienteDocumento || null, email: null, cidade: null, uf: null, ativo: true,
                 faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
                 faturamentoAnterior: 0, titulosAnterior: 0, impostosAnterior: 0,
@@ -262,15 +305,17 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
         });
 
         type Grupo = {
-            codigo: string | null; clientes: LinhaCliente[]; faturamento: number; recebido: number; aberto: number; titulos: number;
+            unidade: Unidade; codigo: string | null; clientes: LinhaCliente[]; faturamento: number; recebido: number; aberto: number; titulos: number;
             impostos: number; faturamentoAnterior: number; titulosAnterior: number; impostosAnterior: number;
         };
         const gruposMap = new Map<string, Grupo>();
         linhas.forEach(cliente => {
             const codigo = cliente.codigo?.trim() || null;
-            const key = codigo ? `codigo:${normalize(codigo)}` : `cliente:${cliente.id}`;
+            // O mesmo `codigo` pode existir no RJ e em SP: no Consolidado os
+            // grupos de unidades diferentes NAO se fundem automaticamente.
+            const key = codigo ? `codigo:${cliente.unidade}:${normalize(codigo)}` : `cliente:${cliente.id}`;
             if (!gruposMap.has(key)) gruposMap.set(key, {
-                codigo, clientes: [], faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
+                unidade: cliente.unidade, codigo, clientes: [], faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
                 faturamentoAnterior: 0, titulosAnterior: 0, impostosAnterior: 0,
             });
             const grupo = gruposMap.get(key)!;
@@ -313,12 +358,16 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
         }));
 
         res.json({
+            unidade: filtro,
             periodo: { de: req.query.de, ate: req.query.ate },
             atualizadoEm: [
                 clientes.reduce<Date | null>((latest, c) => !latest || c.sincronizadoEm > latest ? c.sincronizadoEm : latest, null),
                 importacoesFiscais[0]?.createdAt || null,
             ].reduce<Date | null>((latest, date) => date && (!latest || date > latest) ? date : latest, null),
             fiscal: {
+                // false com unidade=SP: nao ha CSV da prefeitura para SP.
+                disponivel: fiscalDisponivel,
+                unidadesSemFiscal: unidadesNoEscopo.filter(u => u !== 'RJ'),
                 mesesImportados: mesesImportadosNoPeriodo,
                 mesesEsperados,
                 mesesAusentes,
@@ -369,6 +418,18 @@ export async function getComposicaoServicos(req: Request, res: Response): Promis
         return;
     }
     const grupoFiltro = typeof req.query.grupo === 'string' && req.query.grupo.trim() ? normalize(req.query.grupo) : null;
+
+    // A composicao vem da discriminacao das NFS-e do CSV da prefeitura, que so
+    // existe para o RJ. SP: resposta vazia e sinalizada; TODAS: so o RJ.
+    const filtro = filtroUnidadeDaQuery(req);
+    if (filtro === 'SP') {
+        res.json({
+            unidade: filtro, disponivel: false, motivo: 'Sem NFS-e da prefeitura (CSV) para a unidade SP.',
+            periodo: { de: req.query.de, ate: req.query.ate }, grupo: req.query.grupo || null,
+            notasConsideradas: 0, valorTotal: 0, coberturaEstruturada: 1, servicos: [],
+        });
+        return;
+    }
 
     try {
         const { cadastroNotaFiscal } = await construirIndiceClientes();
@@ -424,6 +485,9 @@ export async function getComposicaoServicos(req: Request, res: Response): Promis
             .sort((a, b) => b.valorTotal - a.valorTotal);
 
         res.json({
+            unidade: filtro,
+            disponivel: true,
+            unidadesSemFiscal: filtro === 'TODAS' ? ['SP'] : [],
             periodo: { de: req.query.de, ate: req.query.ate },
             grupo: req.query.grupo || null,
             notasConsideradas,

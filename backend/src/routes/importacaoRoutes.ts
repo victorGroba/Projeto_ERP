@@ -3,6 +3,7 @@ import multer from 'multer';
 import { PrismaClient } from '@prisma/client';
 import { ImportacaoService } from '../services/importacaoService';
 import { authMiddleware } from '../middlewares/authMiddleware';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 
 const router = Router();
 const prisma = new PrismaClient();
@@ -35,6 +36,7 @@ router.post('/upload', authMiddleware, upload.single('file'), async (req: Reques
 router.get('/historico', authMiddleware, async (req: Request, res: Response) => {
     try {
         const historico = await prisma.historicoImportacao.findMany({
+            where: whereUnidadeDaQuery(req),
             orderBy: { createdAt: 'desc' }
         });
         res.json(historico);

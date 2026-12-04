@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
 import { getAPI, persistTokens } from './contaAzulSyncService';
+import { Unidade } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 const sleep = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
@@ -16,7 +17,7 @@ function optionalDate(value: unknown): Date | null {
     return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
-function mapPessoa(item: any) {
+function mapPessoa(item: any, unidade: Unidade) {
     const endereco = item.enderecos?.[0] || item.endereco || {};
     const id = optionalString(item.id || item.uuid);
     if (!id) return null;
@@ -37,14 +38,19 @@ function mapPessoa(item: any) {
         criadoEm: optionalDate(item.criado_em || item.data_criacao),
         alteradoEm: optionalDate(item.data_alteracao || item.alterado_em),
         sincronizadoEm: new Date(),
+        unidade,
     };
 }
 
-/** Baixa o cadastro completo de clientes e substitui o espelho local atomicamente. */
+/**
+ * Baixa o cadastro completo de clientes da unidade e substitui atomicamente o
+ * espelho local DESSA unidade (o cadastro da outra unidade fica intacto).
+ */
 export async function sincronizarClientes(
     onProgress?: (processados: number, total: number) => void,
+    unidade: Unidade = 'RJ',
 ): Promise<{ quantidade: number; comCodigo: number }> {
-    const api = await getAPI();
+    const api = await getAPI(unidade);
     await api.tryRefreshToken();
 
     const pessoas: any[] = [];
@@ -75,7 +81,7 @@ export async function sincronizarClientes(
     const pessoasCompletas: any[] = [];
     onProgress?.(0, pessoas.length);
     for (const pessoa of pessoas) {
-        const resumo = mapPessoa(pessoa);
+        const resumo = mapPessoa(pessoa, unidade);
         if (!resumo || resumo.codigo) {
             pessoasCompletas.push(pessoa);
             onProgress?.(pessoasCompletas.length, pessoas.length);
@@ -88,9 +94,9 @@ export async function sincronizarClientes(
         onProgress?.(pessoasCompletas.length, pessoas.length);
     }
 
-    const registros = pessoasCompletas.map(mapPessoa).filter((p): p is NonNullable<ReturnType<typeof mapPessoa>> => Boolean(p));
+    const registros = pessoasCompletas.map(p => mapPessoa(p, unidade)).filter((p): p is NonNullable<ReturnType<typeof mapPessoa>> => Boolean(p));
     await prisma.$transaction([
-        prisma.clienteContaAzul.deleteMany(),
+        prisma.clienteContaAzul.deleteMany({ where: { unidade } }),
         prisma.clienteContaAzul.createMany({ data: registros }),
     ]);
     await persistTokens(api);

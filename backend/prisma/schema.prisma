@@ -28,43 +28,51 @@ model Lancamento {
   descricao     String?
   categoria     String?
   centroDeCusto String?
-  contaBancaria String?  // p.ex: BB, XP, BTG
+  contaBancaria String? // p.ex: BB, XP, BTG
   dataPagamento DateTime
   valor         Float
   fornecedor    String?
   createdAt     DateTime @default(now())
 
-  importacaoId  String?
-  importacao    HistoricoImportacao? @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+  importacaoId String?
+  importacao   HistoricoImportacao? @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+
+  // Unidade (conta do Conta Azul) de origem: "RJ" ou "SP". Default "RJ" marca o historico.
+  unidade String @default("RJ")
+
+  @@index([unidade])
 }
 
 model ContaReceber {
-  id              String   @id @default(uuid())
-  clienteId       String?  // UUID da pessoa na Conta Azul; permite cruzar com o cadastro sem depender do nome
-  cliente         String
-  grupo           String?  // Agrupar clientes do mesmo grupo econômico (ex: franquias)
-  categoria       String?  // Tipo da receita (Serviços, Financeira, Venda Veículo...)
-  dataCompetencia DateTime?
-  dataVencimento  DateTime
-  valor           Float
-  valorTotal      Float?   // Valor original do titulo (faturamento bruto)
-  valorPago       Float?   // Parcela ja recebida, inclusive pagamentos parciais
-  valorAberto     Float?   // Saldo ainda nao recebido
-  status          String   // Vencido, A Vencer, Recebido
-  descricao       String?
+  id               String    @id @default(uuid())
+  clienteId        String? // UUID da pessoa na Conta Azul; permite cruzar com o cadastro sem depender do nome
+  cliente          String
+  grupo            String? // Agrupar clientes do mesmo grupo econômico (ex: franquias)
+  categoria        String? // Tipo da receita (Serviços, Financeira, Venda Veículo...)
+  dataCompetencia  DateTime?
+  dataVencimento   DateTime
+  valor            Float
+  valorTotal       Float? // Valor original do titulo (faturamento bruto)
+  valorPago        Float? // Parcela ja recebida, inclusive pagamentos parciais
+  valorAberto      Float? // Saldo ainda nao recebido
+  status           String // Vencido, A Vencer, Recebido
+  descricao        String?
   numeroNotaFiscal String?
-  createdAt       DateTime @default(now())
+  createdAt        DateTime  @default(now())
 
-  importacaoId    String?
-  importacao      HistoricoImportacao? @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+  importacaoId String?
+  importacao   HistoricoImportacao? @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+
+  unidade String @default("RJ") // "RJ" ou "SP"
 
   @@index([clienteId])
+  @@index([unidade])
 }
 
 // Espelho do cadastro de Pessoas da Conta Azul. O `codigo` e a chave de negocio
 // usada para reunir CNPJs/nomes diferentes que pertencem ao mesmo grupo.
 model ClienteContaAzul {
-  id                String   @id
+  id                String    @id
   codigo            String?
   nome              String
   nomeEmpresa       String?
@@ -75,12 +83,15 @@ model ClienteContaAzul {
   cidade            String?
   uf                String?
   tipoPessoa        String?
-  ativo             Boolean  @default(true)
+  ativo             Boolean   @default(true)
   criadoEm          DateTime?
   alteradoEm        DateTime?
-  sincronizadoEm    DateTime @default(now())
+  sincronizadoEm    DateTime  @default(now())
+  // "RJ" ou "SP". O `codigo` de grupo pode repetir entre unidades.
+  unidade           String    @default("RJ")
 
   @@index([codigo])
+  @@index([unidade])
   @@index([nome])
   @@index([documento])
 }
@@ -89,41 +100,41 @@ model ClienteContaAzul {
 // oficial do faturamento bruto de servicos; o financeiro do Conta Azul segue
 // sendo usado para recebido, aberto e inadimplencia.
 model ImportacaoFiscal {
-  id                  String              @id @default(uuid())
-  competencia         DateTime            @unique
-  arquivoNome         String
-  qtdNotas             Int
-  valorTotal           Float
-  qtdNaoConciliadas    Int                 @default(0)
-  createdAt            DateTime            @default(now())
-  notas                NotaFiscalServico[]
+  id                String              @id @default(uuid())
+  competencia       DateTime            @unique
+  arquivoNome       String
+  qtdNotas          Int
+  valorTotal        Float
+  qtdNaoConciliadas Int                 @default(0)
+  createdAt         DateTime            @default(now())
+  notas             NotaFiscalServico[]
 }
 
 model NotaFiscalServico {
-  id                  String            @id @default(uuid())
-  importacaoId        String
-  importacao          ImportacaoFiscal  @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
-  numero              String
-  prestadorDocumento  String
-  clienteDocumento    String
-  clienteNome         String
-  dataEmissao         DateTime
-  dataCompetencia     DateTime
-  valorBruto          Float
+  id                 String           @id @default(uuid())
+  importacaoId       String
+  importacao         ImportacaoFiscal @relation(fields: [importacaoId], references: [id], onDelete: Cascade)
+  numero             String
+  prestadorDocumento String
+  clienteDocumento   String
+  clienteNome        String
+  dataEmissao        DateTime
+  dataCompetencia    DateTime
+  valorBruto         Float
   // Somente coluna explícita do arquivo, nunca calculado por alíquota presumida.
-  valorLiquidoFiscal  Float?
+  valorLiquidoFiscal Float?
   // Retencoes federais informadas pela propria NFS-e (colunas "Valor CSLL" e
   // "Valor IR" do layout da prefeitura). Faturamento liquido = valorBruto -
   // (valorCSLL + valorIR); o ISS fica de fora por decisao do financeiro, pois
   // normalmente e pago via guia separada, nao retido pelo tomador.
-  valorCSLL           Float             @default(0)
-  valorIR             Float             @default(0)
+  valorCSLL          Float            @default(0)
+  valorIR            Float            @default(0)
   // Texto livre da nota ("Discriminacao dos Servicos"). Uma mesma nota pode
   // descrever varios servicos distintos separados por "|"; o detalhamento
   // fica em `itens`.
-  descricaoServico    String?
-  createdAt           DateTime          @default(now())
-  itens               ItemNotaFiscal[]
+  descricaoServico   String?
+  createdAt          DateTime         @default(now())
+  itens              ItemNotaFiscal[]
 
   @@unique([prestadorDocumento, numero])
   @@index([dataCompetencia])
@@ -157,6 +168,9 @@ model SaldoBancario {
   saldo       Float
   data        DateTime
   createdAt   DateTime @default(now())
+  unidade     String   @default("RJ") // "RJ" ou "SP"
+
+  @@index([unidade])
 }
 
 // NFS-e lidas da API do Conta Azul (GET /v1/notas-fiscais-servico), varias
@@ -166,21 +180,23 @@ model SaldoBancario {
 // federais (conferido em set/2026: 93,85% ou 98,5% do bruto do CSV), por isso
 // nao se mistura com `valorBruto`. `id` e o UUID da nota no Conta Azul.
 model NotaFiscalServicoApi {
-  id                String    @id
-  numero            String
-  status            String
-  valorLiquido      Float
-  dataCompetencia   DateTime
-  dataEmissao       DateTime?
-  clienteNome       String
-  clienteDocumento  String
-  numeroVenda       String?
-  cidadeEmissao     String?
-  ufEmissao         String?
-  atualizadoEm      DateTime  @updatedAt
+  id               String    @id
+  numero           String
+  status           String
+  valorLiquido     Float
+  dataCompetencia  DateTime
+  dataEmissao      DateTime?
+  clienteNome      String
+  clienteDocumento String
+  numeroVenda      String?
+  cidadeEmissao    String?
+  ufEmissao        String?
+  atualizadoEm     DateTime  @updatedAt
+  unidade          String    @default("RJ") // "RJ" ou "SP"
 
   @@index([dataCompetencia])
   @@index([numero])
+  @@index([unidade])
 }
 
 // Armazena tokens OAuth e outras configurações persistentes
@@ -192,16 +208,19 @@ model AppConfig {
 
 // Modelo para rastreio de importações
 model HistoricoImportacao {
-  id            String   @id @default(uuid())
-  tipo          String   // "DESPESAS" ou "RECEITAS"
-  arquivoNome   String?
-  dataInicio    DateTime?
-  dataFim       DateTime?
-  qtdRegistros  Int
-  createdAt     DateTime @default(now())
-  
+  id           String    @id @default(uuid())
+  tipo         String // "DESPESAS" ou "RECEITAS"
+  arquivoNome  String?
+  dataInicio   DateTime?
+  dataFim      DateTime?
+  qtdRegistros Int
+  createdAt    DateTime  @default(now())
+  unidade      String    @default("RJ") // "RJ" ou "SP"
+
   lancamentos   Lancamento[]
   contasReceber ContaReceber[]
+
+  @@index([unidade])
 }
 
 // ==========================================
@@ -215,11 +234,11 @@ model Insumo {
   id         String        @id @default(uuid())
   chave      String        @unique // nome normalizado; evita duplicar ao reimportar a planilha
   nome       String
-  unidade    String?       // unidade da quantidade da embalagem (g, mL, un...)
+  unidade    String? // unidade da quantidade da embalagem (g, mL, un...)
   categoria  String?
-  setor      String?       // FQ ou MICRO
+  setor      String? // FQ ou MICRO
   ativo      Boolean       @default(true)
-  pendencia  String?       // o que precisa ser conferido no cadastro
+  pendencia  String? // o que precisa ser conferido no cadastro
   observacao String?
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
@@ -233,10 +252,10 @@ model InsumoPreco {
   insumo         Insumo   @relation(fields: [insumoId], references: [id], onDelete: Cascade)
   precoEmbalagem Float
   qtdEmbalagem   Float
-  precoUnitario  Float    // precoEmbalagem / qtdEmbalagem, na unidade do insumo
+  precoUnitario  Float // precoEmbalagem / qtdEmbalagem, na unidade do insumo
   vigencia       DateTime
   fornecedor     String?
-  origem         String?  // "Manual" ou o arquivo importado
+  origem         String? // "Manual" ou o arquivo importado
   createdAt      DateTime @default(now())
 
   @@index([insumoId, vigencia])
@@ -245,19 +264,19 @@ model InsumoPreco {
 // Equipamentos e calibrações amortizados no custo dos ensaios. Os valores são
 // tabelados, por isso ficam direto no cadastro, sem histórico.
 model Equipamento {
-  id            String   @id @default(uuid())
-  chave         String   @unique
+  id            String      @id @default(uuid())
+  chave         String      @unique
   nome          String
-  tipo          String   @default("EQUIPAMENTO") // EQUIPAMENTO ou CALIBRACAO
+  tipo          String      @default("EQUIPAMENTO") // EQUIPAMENTO ou CALIBRACAO
   setor         String?
   valor         Float?
-  vidaUtilMeses Int?     // prazo de amortização; na calibração é a periodicidade
+  vidaUtilMeses Int? // prazo de amortização; na calibração é a periodicidade
   diasUsoMes    Int?
-  ativo         Boolean  @default(true)
+  ativo         Boolean     @default(true)
   pendencia     String?
   observacao    String?
-  createdAt     DateTime @default(now())
-  updatedAt     DateTime @updatedAt
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
   fichaItens    FichaItem[]
 }
 
@@ -265,20 +284,20 @@ model Equipamento {
 // itens da ficha com os preços vigentes, então muda sozinho quando um insumo
 // é reajustado.
 model Ensaio {
-  id            String      @id @default(uuid())
-  chave         String      @unique
+  id            String        @id @default(uuid())
+  chave         String        @unique
   nome          String
   codigoLims    String?
   metodologia   String?
-  setor         String?     // FQ ou MICRO
-  percentualCQ  Float       @default(0) // controle de qualidade (branco, padrão, duplicata) sobre o custo
-  custoPlanilha Float?      // custo que a planilha de referência apontava, para comparação
-  origem        String?     // aba da planilha de onde a ficha veio
-  ativo         Boolean     @default(true)
+  setor         String? // FQ ou MICRO
+  percentualCQ  Float         @default(0) // controle de qualidade (branco, padrão, duplicata) sobre o custo
+  custoPlanilha Float? // custo que a planilha de referência apontava, para comparação
+  origem        String? // aba da planilha de onde a ficha veio
+  ativo         Boolean       @default(true)
   pendencia     String?
   observacao    String?
-  createdAt     DateTime    @default(now())
-  updatedAt     DateTime    @updatedAt
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
   itens         FichaItem[]
   gruposVenda   GrupoEnsaio[]
 }
@@ -291,16 +310,16 @@ model FichaItem {
   ensaioId      String
   ensaio        Ensaio       @relation(fields: [ensaioId], references: [id], onDelete: Cascade)
   ordem         Int          @default(0)
-  tipo          String       // ATIVIDADE, INSUMO ou EQUIPAMENTO
-  descricao     String?      // nome da atividade
-  grupo         String?      // solução preparada ou etapa a que o insumo pertence
+  tipo          String // ATIVIDADE, INSUMO ou EQUIPAMENTO
+  descricao     String? // nome da atividade
+  grupo         String? // solução preparada ou etapa a que o insumo pertence
   minutos       Float?
   insumoId      String?
   insumo        Insumo?      @relation(fields: [insumoId], references: [id], onDelete: Restrict)
-  quantidade    Float?       // na unidade do insumo
+  quantidade    Float? // na unidade do insumo
   equipamentoId String?
   equipamento   Equipamento? @relation(fields: [equipamentoId], references: [id], onDelete: Restrict)
-  vidaUtilMeses Float?       // sobrepõe a vida útil do cadastro do equipamento
+  vidaUtilMeses Float? // sobrepõe a vida útil do cadastro do equipamento
   rendimento    Float        @default(1)
 
   @@index([ensaioId])
@@ -324,7 +343,7 @@ model Servico {
   id         String           @id @default(uuid())
   chave      String           @unique
   nome       String
-  codigo     String?          // referência do catálogo de origem (ex.: "Serviço 01")
+  codigo     String? // referência do catálogo de origem (ex.: "Serviço 01")
   ativo      Boolean          @default(true)
   observacao String?
   createdAt  DateTime         @default(now())
@@ -341,10 +360,10 @@ model GrupoAnalitico {
   servicoId  String
   servico    Servico       @relation(fields: [servicoId], references: [id], onDelete: Cascade)
   nome       String
-  setor      String?       // FQ ou MICRO
+  setor      String? // FQ ou MICRO
   precoVenda Float
-  nomeAllims String?       // de-para manual com o nome do serviço no Allims (preenchido depois, com o Daniel)
-  pendencia  String?       // ex.: parâmetro da planilha de origem sem ensaio correspondente no cadastro
+  nomeAllims String? // de-para manual com o nome do serviço no Allims (preenchido depois, com o Daniel)
+  pendencia  String? // ex.: parâmetro da planilha de origem sem ensaio correspondente no cadastro
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
   ensaios    GrupoEnsaio[]

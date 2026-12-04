@@ -247,8 +247,11 @@ export class ImportacaoService {
 
                     console.log(`[ETL] Substituindo DESPESAS no período: ${start.toISOString()} até ${end.toISOString()}`);
                     
+                    // Importação por CSV é sempre da unidade RJ (default do schema):
+                    // a substituição do período nunca apaga dados de SP.
                     await prisma.lancamento.deleteMany({ 
                         where: { 
+                            unidade: 'RJ',
                             tipo: 'DESPESA',
                             dataPagamento: { gte: start, lte: end }
                         } 
@@ -344,7 +347,7 @@ export class ImportacaoService {
                     // O CSV passa a ser a verdade do periodo: apaga tudo na faixa (inclusive o
                     // que veio do sync da API) para nao duplicar titulos e inflar a inadimplencia.
                     const daApi = await prisma.contaReceber.count({
-                        where: { dataVencimento: { gte: start, lte: end }, importacaoId: null }
+                        where: { unidade: 'RJ', dataVencimento: { gte: start, lte: end }, importacaoId: null }
                     });
                     if (daApi > 0) {
                         console.warn(`[ETL] ${daApi} titulos vindos do sync da API serao substituidos pelo CSV neste periodo. Rode o sync novamente se quiser reverter.`);
@@ -352,6 +355,7 @@ export class ImportacaoService {
 
                     await prisma.contaReceber.deleteMany({
                         where: {
+                            unidade: 'RJ', // CSV = RJ; nunca apaga SP
                             dataVencimento: { gte: start, lte: end }
                         }
                     });
@@ -435,6 +439,7 @@ export class ImportacaoService {
 
                     await prisma.lancamento.deleteMany({
                         where: {
+                            unidade: 'RJ', // CSV = RJ; nunca apaga SP
                             tipo: 'RECEITA',
                             dataPagamento: { gte: start, lte: end }
                         }

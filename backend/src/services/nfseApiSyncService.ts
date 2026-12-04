@@ -1,5 +1,6 @@
 import { PrismaClient } from '@prisma/client';
-import { comTravaDeSync, getAPI, persistTokens } from './contaAzulSyncService';
+import { comTravaDeSync, getAPI, persistTokens, unidadeConectada, unidadesConectadas } from './contaAzulSyncService';
+import { sufixoChave, Unidade } from '../utils/unidade';
 
 const prisma = new PrismaClient();
 
@@ -20,8 +21,9 @@ const prisma = new PrismaClient();
 
 const DIAS_RELIDOS = 75;
 const JANELA_DIAS = 15;
-const CHAVE_ULTIMO_OK = 'nfse_api_ultimo_ok';
-const CHAVE_ULTIMO_ERRO = 'nfse_api_ultimo_erro';
+// RJ mantem as chaves historicas; SP ganha sufixo (_sp).
+const chaveUltimoOk = (u: Unidade) => 'nfse_api_ultimo_ok' + sufixoChave(u);
+const chaveUltimoErro = (u: Unidade) => 'nfse_api_ultimo_erro' + sufixoChave(u);
 
 const dia = 24 * 60 * 60 * 1000;
 const ymd = (d: Date) => d.toISOString().slice(0, 10);
@@ -42,70 +44,94 @@ export function janelasDeCompetencia(inicio: Date, fim: Date): [string, string][
 // (e o mes) em qualquer fuso, como no resto das datas fiscais do BI.
 const dataDeCompetencia = (v: string) => new Date(`${String(v).slice(0, 10)}T12:00:00Z`);
 
-export async function sincronizarNfseApi(): Promise<{ notas: number; janela: string } | null> {
+/**
+ * Le as NFS-e da unidade pedida, ou de todas as conectadas (SP sem token e
+ * pulada), em serie sob a trava dos syncs. Falha numa unidade nao impede a
+ * outra; a primeira falha e relancada no fim (depois de todas rodarem).
+ * Devolve null quando ha outra sincronizacao em andamento.
+ */
+export async function sincronizarNfseApi(unidade?: Unidade): Promise<Partial<Record<Unidade, { notas: number; janela: string }>> | null> {
     return comTravaDeSync('notas fiscais (API)', async () => {
-        const api = await getAPI();
-        const tokenAntes = api.getRefreshTokenValue();
-        const hoje = new Date();
-        const inicio = new Date(hoje.getTime() - DIAS_RELIDOS * dia);
-        const janela = `${ymd(inicio)} → ${ymd(hoje)}`;
-        try {
-            const itens: any[] = [];
-            for (const [de, ate] of janelasDeCompetencia(inicio, hoje)) {
-                for (let pagina = 1; ; pagina++) {
-                    const r = await api.getNotasFiscaisServico({ de, ate, pagina });
-                    const lote = r?.itens || [];
-                    itens.push(...lote);
-                    if (!lote.length || pagina >= (r?.paginacao?.total_paginas ?? 1)) break;
-                    await sleep(300);
-                }
+        const alvo = unidade ? ((await unidadeConectada(unidade)) ? [unidade] : []) : await unidadesConectadas();
+        const resultado: Partial<Record<Unidade, { notas: number; janela: string }>> = {};
+        let primeiraFalha: unknown = null;
+        for (const u of alvo) {
+            try {
+                resultado[u] = await sincronizarNfseApiDaUnidade(u);
+            } catch (error) {
+                primeiraFalha ??= error;
             }
-
-            await prisma.$transaction(itens.map((n) => {
-                const data = {
-                    numero: String(n.numero_nfse ?? ''),
-                    status: String(n.status ?? ''),
-                    valorLiquido: Number(n.valor_total_nfse) || 0,
-                    dataCompetencia: dataDeCompetencia(n.data_competencia),
-                    dataEmissao: n.informacao_transmissao?.data_inicio_emissao ? new Date(`${n.informacao_transmissao.data_inicio_emissao}-03:00`) : null,
-                    clienteNome: String(n.nome_cliente ?? ''),
-                    clienteDocumento: digits(n.documento_cliente),
-                    numeroVenda: n.numero_venda != null ? String(n.numero_venda) : null,
-                    cidadeEmissao: n.cidade_emissao?.nome ?? null,
-                    ufEmissao: n.cidade_emissao?.estado ?? null,
-                };
-                return prisma.notaFiscalServicoApi.upsert({ where: { id: String(n.id) }, update: data, create: { id: String(n.id), ...data } });
-            }));
-
-            await prisma.appConfig.upsert({
-                where: { key: CHAVE_ULTIMO_OK },
-                update: { value: JSON.stringify({ em: new Date().toISOString(), notas: itens.length, janela }) },
-                create: { key: CHAVE_ULTIMO_OK, value: JSON.stringify({ em: new Date().toISOString(), notas: itens.length, janela }) },
-            });
-            await prisma.appConfig.deleteMany({ where: { key: CHAVE_ULTIMO_ERRO } });
-            console.log(`[NFS-e API] ✅ ${itens.length} notas (${janela})`);
-            return { notas: itens.length, janela };
-        } catch (error: any) {
-            const mensagem = error.response?.data?.descricao || error.message || 'Erro desconhecido';
-            await prisma.appConfig.upsert({
-                where: { key: CHAVE_ULTIMO_ERRO },
-                update: { value: JSON.stringify({ em: new Date().toISOString(), mensagem }) },
-                create: { key: CHAVE_ULTIMO_ERRO, value: JSON.stringify({ em: new Date().toISOString(), mensagem }) },
-            });
-            console.error('[NFS-e API] ❌ Falha:', mensagem);
-            throw error;
-        } finally {
-            // Grava ja o token renovado, mesmo se a leitura falhar depois: o
-            // refresh token antigo deixou de valer no momento da renovacao.
-            if (api.getRefreshTokenValue() !== tokenAntes) await persistTokens(api);
         }
+        if (primeiraFalha) throw primeiraFalha;
+        return resultado;
     });
 }
 
-export async function estadoNfseApi() {
+async function sincronizarNfseApiDaUnidade(unidade: Unidade): Promise<{ notas: number; janela: string }> {
+    const CHAVE_ULTIMO_OK = chaveUltimoOk(unidade);
+    const CHAVE_ULTIMO_ERRO = chaveUltimoErro(unidade);
+    const api = await getAPI(unidade);
+    const tokenAntes = api.getRefreshTokenValue();
+    const hoje = new Date();
+    const inicio = new Date(hoje.getTime() - DIAS_RELIDOS * dia);
+    const janela = `${ymd(inicio)} → ${ymd(hoje)}`;
+    try {
+        const itens: any[] = [];
+        for (const [de, ate] of janelasDeCompetencia(inicio, hoje)) {
+            for (let pagina = 1; ; pagina++) {
+                const r = await api.getNotasFiscaisServico({ de, ate, pagina });
+                const lote = r?.itens || [];
+                itens.push(...lote);
+                if (!lote.length || pagina >= (r?.paginacao?.total_paginas ?? 1)) break;
+                await sleep(300);
+            }
+        }
+
+        await prisma.$transaction(itens.map((n) => {
+            const data = {
+                unidade,
+                numero: String(n.numero_nfse ?? ''),
+                status: String(n.status ?? ''),
+                valorLiquido: Number(n.valor_total_nfse) || 0,
+                dataCompetencia: dataDeCompetencia(n.data_competencia),
+                dataEmissao: n.informacao_transmissao?.data_inicio_emissao ? new Date(`${n.informacao_transmissao.data_inicio_emissao}-03:00`) : null,
+                clienteNome: String(n.nome_cliente ?? ''),
+                clienteDocumento: digits(n.documento_cliente),
+                numeroVenda: n.numero_venda != null ? String(n.numero_venda) : null,
+                cidadeEmissao: n.cidade_emissao?.nome ?? null,
+                ufEmissao: n.cidade_emissao?.estado ?? null,
+            };
+            return prisma.notaFiscalServicoApi.upsert({ where: { id: String(n.id) }, update: data, create: { id: String(n.id), ...data } });
+        }));
+
+        await prisma.appConfig.upsert({
+            where: { key: CHAVE_ULTIMO_OK },
+            update: { value: JSON.stringify({ em: new Date().toISOString(), notas: itens.length, janela }) },
+            create: { key: CHAVE_ULTIMO_OK, value: JSON.stringify({ em: new Date().toISOString(), notas: itens.length, janela }) },
+        });
+        await prisma.appConfig.deleteMany({ where: { key: CHAVE_ULTIMO_ERRO } });
+        console.log(`[NFS-e API][${unidade}] ✅ ${itens.length} notas (${janela})`);
+        return { notas: itens.length, janela };
+    } catch (error: any) {
+        const mensagem = error.response?.data?.descricao || error.message || 'Erro desconhecido';
+        await prisma.appConfig.upsert({
+            where: { key: CHAVE_ULTIMO_ERRO },
+            update: { value: JSON.stringify({ em: new Date().toISOString(), mensagem }) },
+            create: { key: CHAVE_ULTIMO_ERRO, value: JSON.stringify({ em: new Date().toISOString(), mensagem }) },
+        });
+        console.error(`[NFS-e API][${unidade}] ❌ Falha:`, mensagem);
+        throw error;
+    } finally {
+        // Grava ja o token renovado, mesmo se a leitura falhar depois: o
+        // refresh token antigo deixou de valer no momento da renovacao.
+        if (api.getRefreshTokenValue() !== tokenAntes) await persistTokens(api);
+    }
+}
+
+export async function estadoNfseApi(unidade: Unidade = 'RJ') {
     const [ok, erro] = await Promise.all([
-        prisma.appConfig.findUnique({ where: { key: CHAVE_ULTIMO_OK } }),
-        prisma.appConfig.findUnique({ where: { key: CHAVE_ULTIMO_ERRO } }),
+        prisma.appConfig.findUnique({ where: { key: chaveUltimoOk(unidade) } }),
+        prisma.appConfig.findUnique({ where: { key: chaveUltimoErro(unidade) } }),
     ]);
     const ler = (v?: string) => { try { return v ? JSON.parse(v) : null; } catch { return null; } };
     return { ultimoOk: ler(ok?.value), ultimoErro: ler(erro?.value) };
@@ -115,7 +141,7 @@ export async function estadoNfseApi() {
 export function agendarSincronizacaoNfseApi(horas: number) {
     const rodar = () => sincronizarNfseApi()
         .then((r) => { if (r === null) console.log('[NFS-e API] Outra sincronização em andamento; fica para a próxima rodada.'); })
-        .catch(() => { /* ja registrado em nfse_api_ultimo_erro */ });
+        .catch(() => { /* ja registrado em nfse_api_ultimo_erro(_sp) */ });
     setTimeout(rodar, 2 * 60 * 1000);
     setInterval(rodar, horas * 60 * 60 * 1000);
 }

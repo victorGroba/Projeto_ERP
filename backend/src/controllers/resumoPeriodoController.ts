@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
@@ -7,6 +8,7 @@ const prisma = new PrismaClient();
 // Frontend usa esses dados para recalcular totais instantaneamente ao excluir categorias.
 export const getResumoDespesasPeriodo = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { de, ate } = req.query;
 
         const hoje = new Date();
@@ -23,11 +25,11 @@ export const getResumoDespesasPeriodo = async (req: Request, res: Response): Pro
 
         const [lancAtual, lancAnterior] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: dataInicio, lte: dataFim } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: dataInicio, lte: dataFim } },
                 select: { categoria: true, valor: true }
             }),
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: dataInicioAnt, lte: dataFimAnt } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: dataInicioAnt, lte: dataFimAnt } },
                 select: { categoria: true, valor: true }
             }),
         ]);

@@ -1,10 +1,12 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
 export const getComparativoCC = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { deA, ateA, deB, ateB } = req.query;
         const anoAtual = new Date().getFullYear();
 
@@ -15,11 +17,11 @@ export const getComparativoCC = async (req: Request, res: Response): Promise<voi
 
         const [lancA, lancB] = await Promise.all([
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicioA, lte: fimA } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicioA, lte: fimA } },
                 select: { categoria: true, centroDeCusto: true, valor: true },
             }),
             prisma.lancamento.findMany({
-                where: { tipo: 'DESPESA', dataPagamento: { gte: inicioB, lte: fimB } },
+                where: { ...filtroUnidade, tipo: 'DESPESA', dataPagamento: { gte: inicioB, lte: fimB } },
                 select: { categoria: true, centroDeCusto: true, valor: true },
             }),
         ]);

@@ -1,10 +1,12 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 
 const prisma = new PrismaClient();
 
 export const getCaixaBancos = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { year, de, ate } = req.query;
         const targetYear = year ? parseInt(year as string, 10) : new Date().getFullYear();
 
@@ -15,6 +17,7 @@ export const getCaixaBancos = async (req: Request, res: Response): Promise<void>
         // Receitas do período por status (do ContaReceber)
         const receitas = await prisma.contaReceber.findMany({
             where: {
+                ...filtroUnidade,
                 dataVencimento: {
                     gte: dataInicio,
                     lte: dataFim,
@@ -44,6 +47,7 @@ export const getCaixaBancos = async (req: Request, res: Response): Promise<void>
         // Despesas do mesmo período para comparação
         const { _sum: sumDesp } = await prisma.lancamento.aggregate({
             where: {
+                ...filtroUnidade,
                 tipo: 'DESPESA',
                 dataPagamento: { gte: dataInicio, lte: dataFim }
             },

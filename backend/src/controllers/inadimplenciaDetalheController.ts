@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { whereUnidadeDaQuery } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 import { STATUS_PENDENTES } from '../utils/statusReceita';
 
@@ -8,6 +9,7 @@ const prisma = new PrismaClient();
 // com a lista completa de títulos vencidos antes de hoje.
 export const getDevedoresDetalhe = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtroUnidade = whereUnidadeDaQuery(req);
         const { de, ate } = req.query;
 
         const hoje = new Date();
@@ -20,6 +22,7 @@ export const getDevedoresDetalhe = async (req: Request, res: Response): Promise<
         // Apenas títulos realmente vencidos (dataVencimento < hoje) dentro do intervalo
         const contas = await prisma.contaReceber.findMany({
             where: {
+                ...filtroUnidade,
                 status: { in: STATUS_PENDENTES },
                 dataVencimento: {
                     gte: dataInicio,

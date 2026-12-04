@@ -16,6 +16,7 @@ import clientesRoutes from './routes/clientesRoutes';
 import custosRoutes from './routes/custosRoutes';
 import integracaoCrmRoutes from './routes/integracaoCrmRoutes';
 import { agendarSincronizacaoNfseApi } from './services/nfseApiSyncService';
+import { validarUnidadeQuery } from './utils/unidade';
 
 dotenv.config();
 
@@ -26,6 +27,9 @@ app.use(cors());
 // CSP desativado: o frontend usa muitos estilos inline. Cloudflare/HTTPS cuida do transporte.
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json());
+// `?unidade=` com valor fora de RJ | SP | TODAS responde 400 em qualquer rota
+// (sem o parâmetro, as leituras usam RJ — comportamento de antes).
+app.use('/api', validarUnidadeQuery);
 
 // Rotas de Autenticação
 app.use('/api/auth', authRoutes);

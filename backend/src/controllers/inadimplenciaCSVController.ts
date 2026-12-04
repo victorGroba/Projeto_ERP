@@ -1,4 +1,5 @@
 import { Request, Response } from 'express';
+import { filtroUnidadeDaQuery, whereUnidade } from '../utils/unidade';
 import { PrismaClient } from '@prisma/client';
 import { STATUS_PENDENTES } from '../utils/statusReceita';
 import { resolverGruposPorCliente, chaveDevedor } from '../utils/grupoEconomico';
@@ -7,6 +8,8 @@ const prisma = new PrismaClient();
 
 export const getInadimplenciaAging = async (req: Request, res: Response): Promise<void> => {
     try {
+        const filtro = filtroUnidadeDaQuery(req);
+        const filtroUnidade = whereUnidade(filtro);
         const { year, de, ate } = req.query;
 
         // Filtro de data por vencimento. Sem parametros, NAO restringe: divida vencida
@@ -22,10 +25,11 @@ export const getInadimplenciaAging = async (req: Request, res: Response): Promis
         const hoje = new Date();
         hoje.setHours(0, 0, 0, 0);
 
-        const gruposPorCliente = await resolverGruposPorCliente(prisma);
+        const gruposPorCliente = await resolverGruposPorCliente(prisma, filtro);
 
         const pendentes = await prisma.contaReceber.findMany({
             where: {
+                ...filtroUnidade,
                 status: { in: STATUS_PENDENTES },
                 dataVencimento: {
                     gte: dataInicio,

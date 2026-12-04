@@ -1,4 +1,5 @@
 import { PrismaClient } from '@prisma/client';
+import { FiltroUnidade, whereUnidade } from './unidade';
 
 /**
  * Valores de `grupo` que nao sao grupo economico de verdade — sao o default do
@@ -23,8 +24,8 @@ const ehGenerico = (grupo: string) => GRUPOS_GENERICOS.has(grupo.trim().toLowerC
  * Azul nunca associou aquele cliente a um grupo, ele fica sem grupo e o ranking
  * usa o nome do cliente.
  */
-export async function resolverGruposPorCliente(prisma: PrismaClient): Promise<Map<string, string>> {
-    const titulos = await prisma.contaReceber.findMany({ select: { cliente: true, grupo: true } });
+export async function resolverGruposPorCliente(prisma: PrismaClient, filtro: FiltroUnidade = 'RJ'): Promise<Map<string, string>> {
+    const titulos = await prisma.contaReceber.findMany({ where: whereUnidade(filtro), select: { cliente: true, grupo: true } });
 
     const votos = new Map<string, Map<string, number>>();
     for (const t of titulos) {
