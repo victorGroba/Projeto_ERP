@@ -199,10 +199,33 @@ model NotaFiscalServicoApi {
   ufEmissao        String?
   atualizadoEm     DateTime  @updatedAt
   unidade          String    @default("RJ") // "RJ" ou "SP"
+  // Venda que gerou a nota (`id_venda` da listagem). So SP e enriquecida: o
+  // detalhe da venda da o bruto (`composicao_valor.valor_bruto`) e os itens.
+  // O RJ segue com o bruto do CSV da prefeitura.
+  idVenda          String?
+  valorBruto       Float?
+  enriquecidaEm    DateTime?
+  itens            ItemNotaFiscalApi[]
 
   @@index([dataCompetencia])
   @@index([numero])
   @@index([unidade])
+}
+
+// Itens da venda de uma NFS-e da API (GET /v1/venda/{id}/itens). Mesmo papel
+// do ItemNotaFiscal do CSV na composicao de vendas, com a mesma normalizacao.
+model ItemNotaFiscalApi {
+  id                   String               @id @default(uuid())
+  notaId               String
+  nota                 NotaFiscalServicoApi @relation(fields: [notaId], references: [id], onDelete: Cascade)
+  descricao            String
+  descricaoNormalizada String
+  quantidade           Float
+  valorUnitario        Float?
+  valorTotal           Float
+
+  @@index([notaId])
+  @@index([descricaoNormalizada])
 }
 
 // Armazena tokens OAuth e outras configurações persistentes

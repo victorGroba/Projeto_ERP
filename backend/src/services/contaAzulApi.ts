@@ -236,6 +236,11 @@ export class ContaAzulAPI {
         return this.getWithRetry(`${this.baseURL}/venda/${id}`);
     }
 
+    /** Itens de uma venda ({ nome, descricao, tipo, quantidade, valor }) */
+    async getItensVenda(id: string): Promise<any> {
+        return this.getWithRetry(`${this.baseURL}/venda/${encodeURIComponent(id)}/itens`);
+    }
+
     /** Vendedores */
     async getVendedores(): Promise<any> {
         return this.getWithRetry(`${this.baseURL}/venda/vendedores`);

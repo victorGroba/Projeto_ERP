@@ -36,7 +36,7 @@ const monthKey = (date: Date) => `${date.getUTCFullYear()}-${String(date.getUTCM
 // Chave de agrupamento da composicao de vendas: mesma normalizacao de
 // `normalizeKey`, mas preservando espacos (acentos variam muito na digitacao
 // livre da discriminacao, ex: "IN161" vs "IN 161").
-const normalizeServico = (value: string) => value
+export const normalizeServico = (value: string) => value
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()

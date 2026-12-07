@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { authMiddleware } from '../middlewares/authMiddleware';
 import { runIncrementalSync, runFullSync, runCustomSync, getSyncStatus, getUltimoSyncOk } from '../services/contaAzulSyncService';
 import { unidadeOpcionalDaQuery, UNIDADES } from '../utils/unidade';
+import { getHistoricoNfseStatus, iniciarHistoricoNfseApi } from '../services/nfseApiSyncService';
 
 // `?unidade=RJ|SP` sincroniza só aquela conta; sem o parâmetro, todas as
 // conectadas (SP sem token é pulada) — em série, sob a mesma trava.
@@ -43,6 +44,28 @@ router.post('/sync/custom', authMiddleware, async (req: Request, res: Response):
     }
     const result = await runCustomSync(de, ate, unidadeOpcionalDaQuery(req));
     res.status(result.success ? 200 : 500).json(result);
+});
+
+// Carga única do histórico de NFS-e da API (o sync de 2h só relê 75 dias), com o
+// enriquecimento (bruto + itens da venda). Só SP: o RJ tem o CSV da prefeitura.
+// Roda em segundo plano sob a trava dos syncs; acompanhar pelo /status.
+router.post('/sync/nfse-historico', authMiddleware, async (req: Request, res: Response): Promise<void> => {
+    const unidade = unidadeOpcionalDaQuery(req) ?? 'SP';
+    if (unidade !== 'SP') {
+        res.status(400).json({ success: false, message: 'A carga do histórico de NFS-e da API é só para SP (o RJ usa o CSV da prefeitura).' });
+        return;
+    }
+    const desde = typeof req.query.desde === 'string' && req.query.desde ? req.query.desde : '2025-01-01';
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(desde) || Number.isNaN(Date.parse(desde)) || desde > new Date().toISOString().slice(0, 10)) {
+        res.status(400).json({ success: false, message: 'Informe "desde" como YYYY-MM-DD, no passado.' });
+        return;
+    }
+    const r = iniciarHistoricoNfseApi(unidade, desde);
+    res.status(r.iniciado ? 202 : 409).json({ success: r.iniciado, message: r.message, ...getHistoricoNfseStatus() });
+});
+
+router.get('/sync/nfse-historico/status', authMiddleware, (_req: Request, res: Response): void => {
+    res.json(getHistoricoNfseStatus());
 });
 
 export default router;

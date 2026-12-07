@@ -3,6 +3,7 @@ import { PrismaClient } from '@prisma/client';
 import { STATUS_RECEITA } from '../utils/statusReceita';
 import { sincronizarClientes } from '../services/clientesService';
 import { unidadeConectada, unidadesConectadas } from '../services/contaAzulSyncService';
+import { coberturaNfseApi, STATUS_NFSE_EMITIDA } from '../services/nfseApiSyncService';
 import { FiltroUnidade, filtroUnidadeDaQuery, Unidade, unidadeOpcionalDaQuery, UNIDADES } from '../utils/unidade';
 
 const prisma = new PrismaClient();
@@ -189,14 +190,30 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
         return;
     }
 
-    // RJ (padrao) | SP | TODAS. O CSV da prefeitura (faturamento bruto) so existe
-    // para o RJ: com SP o faturamento fica vazio e sinalizado — nunca se completa
-    // com o valor da API, que e liquido (regra bruto x liquido).
+    // RJ (padrao) | SP | TODAS. Fonte fiscal por unidade: RJ = CSV da prefeitura
+    // (bruto + CSLL/IR); SP = NFS-e da API do Conta Azul, com o bruto vindo da
+    // venda (enriquecimento). Nota de SP sem bruto entra pelo liquido e conta em
+    // `coberturaBruto.semBruto`. Bruto RJ + bruto SP podem somar (ambos fiscais).
     const filtro = filtroUnidadeDaQuery(req);
     const unidadesNoEscopo: Unidade[] = filtro === 'TODAS' ? [...UNIDADES] : [filtro];
-    const fiscalDisponivel = unidadesNoEscopo.includes('RJ');
 
     try {
+        const fiscalRJ = unidadesNoEscopo.includes('RJ');
+        const fiscalSP = unidadesNoEscopo.includes('SP')
+            && (await prisma.notaFiscalServicoApi.count({ where: { unidade: 'SP' } })) > 0;
+        const fiscalDisponivel = fiscalRJ || fiscalSP;
+        const fonteFiscal = filtro === 'SP' ? 'API' : fiscalSP ? 'CSV+API' : 'CSV';
+        const selectNotaApi = {
+            numero: true, clienteDocumento: true, clienteNome: true,
+            valorBruto: true, valorLiquido: true, dataCompetencia: true,
+        } as const;
+        const notasApiSP = (inicio: Date, fim: Date) => fiscalSP
+            ? prisma.notaFiscalServicoApi.findMany({
+                where: { unidade: 'SP', status: { in: STATUS_NFSE_EMITIDA }, dataCompetencia: { gte: inicio, lte: fim } },
+                select: selectNotaApi,
+            })
+            : Promise.resolve([]);
+
         const selectNota = {
             numero: true,
             clienteDocumento: true,
@@ -232,14 +249,37 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
                     status: true,
                 },
             }),
-            fiscalDisponivel ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de, lte: ate } }, select: selectNota }) : semNotas,
-            fiscalDisponivel ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de2, lte: ate2 } }, select: selectNota }) : semNotas,
-            fiscalDisponivel ? prisma.importacaoFiscal.findMany({ orderBy: { competencia: 'desc' } }) : Promise.resolve([]),
+            fiscalRJ ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de, lte: ate } }, select: selectNota }) : semNotas,
+            fiscalRJ ? prisma.notaFiscalServico.findMany({ where: { dataCompetencia: { gte: de2, lte: ate2 } }, select: selectNota }) : semNotas,
+            fiscalRJ ? prisma.importacaoFiscal.findMany({ orderBy: { competencia: 'desc' } }) : Promise.resolve([]),
+        ]);
+        const [notasSP, notasSPAnteriores, coberturaSP] = await Promise.all([
+            notasApiSP(de, ate),
+            notasApiSP(de2, ate2),
+            fiscalSP ? coberturaNfseApi('SP') : Promise.resolve({ desde: null, ate: null }),
         ]);
         const clientes = [...indices.values()].flatMap(i => i.clientes);
-        // As NFS-e do CSV sao do RJ: casam sempre com o cadastro do RJ.
-        const cadastroNotaFiscal = (documento: string, nome: string) =>
-            indices.get('RJ')?.cadastroNotaFiscal(documento, nome);
+
+        // Nota fiscal das duas fontes num formato so. Cada nota casa com o
+        // cadastro da propria unidade (CSV = RJ, API aqui = SP).
+        type NotaFiscalUnificada = {
+            unidade: Unidade; clienteDocumento: string; clienteNome: string;
+            bruto: number; impostos: number; dataCompetencia: Date; semBruto: boolean;
+        };
+        const doCsv = (n: typeof notasFiscais[number]): NotaFiscalUnificada => ({
+            unidade: 'RJ', clienteDocumento: n.clienteDocumento, clienteNome: n.clienteNome,
+            bruto: n.valorBruto, impostos: n.valorCSLL + n.valorIR, dataCompetencia: n.dataCompetencia, semBruto: false,
+        });
+        const daApi = (n: typeof notasSP[number]): NotaFiscalUnificada => ({
+            unidade: 'SP', clienteDocumento: n.clienteDocumento, clienteNome: n.clienteNome,
+            bruto: n.valorBruto ?? n.valorLiquido,
+            impostos: n.valorBruto !== null ? n.valorBruto - n.valorLiquido : 0,
+            dataCompetencia: n.dataCompetencia, semBruto: n.valorBruto === null,
+        });
+        const notasPeriodo = [...notasFiscais.map(doCsv), ...notasSP.map(daApi)];
+        const notasComparacao = [...notasAnteriores.map(doCsv), ...notasSPAnteriores.map(daApi)];
+        const cadastroNotaFiscal = (nota: NotaFiscalUnificada) =>
+            indices.get(nota.unidade)?.cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome);
 
         type LinhaCliente = {
             unidade: Unidade; id: string; codigo: string | null; nome: string; nomeEmpresa: string | null;
@@ -279,11 +319,13 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
 
         });
 
-        const linhaDaNota = (nota: typeof notasFiscais[number]) => {
-            const cadastro = cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome);
-            const key = cadastro?.id || `nao-vinculado-fiscal:${nota.clienteDocumento || normalize(nota.clienteNome)}`;
+        const linhaDaNota = (nota: NotaFiscalUnificada) => {
+            const cadastro = cadastroNotaFiscal(nota);
+            // Chave do RJ mantida como era; SP ganha prefixo para nao colidir.
+            const prefixo = nota.unidade === 'RJ' ? 'nao-vinculado-fiscal:' : `nao-vinculado-fiscal:${nota.unidade}:`;
+            const key = cadastro?.id || `${prefixo}${nota.clienteDocumento || normalize(nota.clienteNome)}`;
             if (!linhas.has(key)) linhas.set(key, {
-                unidade: 'RJ', id: key, codigo: null, nome: nota.clienteNome, nomeEmpresa: null,
+                unidade: nota.unidade, id: key, codigo: null, nome: nota.clienteNome, nomeEmpresa: null,
                 documento: nota.clienteDocumento || null, email: null, cidade: null, uf: null, ativo: true,
                 faturamento: 0, recebido: 0, aberto: 0, titulos: 0, impostos: 0,
                 faturamentoAnterior: 0, titulosAnterior: 0, impostosAnterior: 0,
@@ -291,16 +333,16 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
             return linhas.get(key)!;
         };
 
-        notasFiscais.forEach(nota => {
+        notasPeriodo.forEach(nota => {
             const linha = linhaDaNota(nota);
-            linha.faturamento += nota.valorBruto;
-            linha.impostos += nota.valorCSLL + nota.valorIR;
+            linha.faturamento += nota.bruto;
+            linha.impostos += nota.impostos;
             linha.titulos++;
         });
-        notasAnteriores.forEach(nota => {
+        notasComparacao.forEach(nota => {
             const linha = linhaDaNota(nota);
-            linha.faturamentoAnterior += nota.valorBruto;
-            linha.impostosAnterior += nota.valorCSLL + nota.valorIR;
+            linha.faturamentoAnterior += nota.bruto;
+            linha.impostosAnterior += nota.impostos;
             linha.titulosAnterior++;
         });
 
@@ -337,19 +379,28 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
             .sort((a, b) => b.faturamento - a.faturamento || b.faturamentoAnterior - a.faturamentoAnterior)
             .map(g => ({ ...g, clientes: g.clientes.sort((a, b) => b.faturamento - a.faturamento || b.faturamentoAnterior - a.faturamentoAnterior) }));
 
+        // Mes "importado" = coberto por todas as fontes fiscais do escopo: RJ
+        // pelo CSV do mes; SP pela janela de leitura da API (mes inteiro dentro
+        // de [desde, ate] da cobertura).
+        const spCobreMes = (mes: string) => Boolean(coberturaSP.desde && coberturaSP.ate
+            && `${mes}-01` >= coberturaSP.desde && `${mes}-01` <= coberturaSP.ate);
+        const mesImportado = (mes: string) => (!fiscalRJ || mesesImportados.has(mes)) && (!fiscalSP || spCobreMes(mes));
         const mesesEsperados = monthKeysBetween(de, ate);
-        const mesesImportadosNoPeriodo = mesesEsperados.filter(mes => mesesImportados.has(mes));
-        const mesesAusentes = mesesEsperados.filter(mes => !mesesImportados.has(mes));
+        const mesesImportadosNoPeriodo = mesesEsperados.filter(mesImportado);
+        const mesesAusentes = mesesEsperados.filter(mes => !mesImportado(mes));
         const mesesComparacao = monthKeysBetween(de2, ate2);
+        const ultimaImportacao = fiscalRJ
+            ? importacoesFiscais[0]?.createdAt || null
+            : coberturaSP.ate ? new Date(`${coberturaSP.ate}T12:00:00Z`) : null;
 
         // Serie mes a mes alinhada pela posicao: 1o mes do periodo com o 1o mes da comparacao.
-        const somaPorMes = (notas: typeof notasFiscais) => notas.reduce((acc, nota) => {
+        const somaPorMes = (notas: NotaFiscalUnificada[]) => notas.reduce((acc, nota) => {
             const mes = monthKeyBR(nota.dataCompetencia);
-            acc.set(mes, (acc.get(mes) || 0) + nota.valorBruto);
+            acc.set(mes, (acc.get(mes) || 0) + nota.bruto);
             return acc;
         }, new Map<string, number>());
-        const porMesAtual = somaPorMes(notasFiscais);
-        const porMesAnterior = somaPorMes(notasAnteriores);
+        const porMesAtual = somaPorMes(notasPeriodo);
+        const porMesAnterior = somaPorMes(notasComparacao);
         const serieMensal = Array.from({ length: Math.max(mesesEsperados.length, mesesComparacao.length) }, (_, i) => ({
             mes: mesesEsperados[i] || null,
             mesAnterior: mesesComparacao[i] || null,
@@ -362,27 +413,29 @@ export async function getVisaoClientes(req: Request, res: Response): Promise<voi
             periodo: { de: req.query.de, ate: req.query.ate },
             atualizadoEm: [
                 clientes.reduce<Date | null>((latest, c) => !latest || c.sincronizadoEm > latest ? c.sincronizadoEm : latest, null),
-                importacoesFiscais[0]?.createdAt || null,
+                ultimaImportacao,
             ].reduce<Date | null>((latest, date) => date && (!latest || date > latest) ? date : latest, null),
             fiscal: {
-                // false com unidade=SP: nao ha CSV da prefeitura para SP.
+                // SP sem nenhuma NFS-e da API gravada continua sem fiscal.
                 disponivel: fiscalDisponivel,
-                unidadesSemFiscal: unidadesNoEscopo.filter(u => u !== 'RJ'),
+                fonte: fonteFiscal,
+                unidadesSemFiscal: unidadesNoEscopo.filter(u => (u === 'RJ' ? !fiscalRJ : !fiscalSP)),
+                // Notas da API (SP) no periodo e quantas entraram pelo liquido por falta de bruto.
+                coberturaBruto: { notas: notasSP.length, semBruto: notasSP.filter(n => n.valorBruto === null).length },
                 mesesImportados: mesesImportadosNoPeriodo,
                 mesesEsperados,
                 mesesAusentes,
-                notasNoPeriodo: notasFiscais.length,
-                naoConciliadasNoPeriodo: notasFiscais.filter(nota =>
-                    !cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome)).length,
-                ultimaImportacao: importacoesFiscais[0]?.createdAt || null,
+                notasNoPeriodo: notasPeriodo.length,
+                naoConciliadasNoPeriodo: notasPeriodo.filter(nota => !cadastroNotaFiscal(nota)).length,
+                ultimaImportacao,
             },
             comparacao: {
                 de: de2Str,
                 ate: ate2Str,
                 mesesEsperados: mesesComparacao,
-                mesesImportados: mesesComparacao.filter(mes => mesesImportados.has(mes)),
-                mesesAusentes: mesesComparacao.filter(mes => !mesesImportados.has(mes)),
-                notasNoPeriodo: notasAnteriores.length,
+                mesesImportados: mesesComparacao.filter(mesImportado),
+                mesesAusentes: mesesComparacao.filter(mes => !mesImportado(mes)),
+                notasNoPeriodo: notasComparacao.length,
                 faturamento: grupos.reduce((sum, g) => sum + g.faturamentoAnterior, 0),
                 impostos: grupos.reduce((sum, g) => sum + g.impostosAnterior, 0),
             },
@@ -419,31 +472,60 @@ export async function getComposicaoServicos(req: Request, res: Response): Promis
     }
     const grupoFiltro = typeof req.query.grupo === 'string' && req.query.grupo.trim() ? normalize(req.query.grupo) : null;
 
-    // A composicao vem da discriminacao das NFS-e do CSV da prefeitura, que so
-    // existe para o RJ. SP: resposta vazia e sinalizada; TODAS: so o RJ.
+    // RJ: itens extraidos da discriminacao das NFS-e do CSV da prefeitura.
+    // SP: itens da venda de cada NFS-e da API (ItemNotaFiscalApi); nota de SP
+    // ainda sem itens entra inteira (bruto, ou liquido) como "nao classificado".
+    // TODAS: as duas fontes juntas. SP sem nenhuma NFS-e gravada: sem dados.
     const filtro = filtroUnidadeDaQuery(req);
-    if (filtro === 'SP') {
-        res.json({
-            unidade: filtro, disponivel: false, motivo: 'Sem NFS-e da prefeitura (CSV) para a unidade SP.',
-            periodo: { de: req.query.de, ate: req.query.ate }, grupo: req.query.grupo || null,
-            notasConsideradas: 0, valorTotal: 0, coberturaEstruturada: 1, servicos: [],
-        });
-        return;
-    }
 
     try {
-        const { cadastroNotaFiscal } = await construirIndiceClientes();
-        const notas = await prisma.notaFiscalServico.findMany({
-            where: { dataCompetencia: { gte: de, lte: ate } },
-            select: {
-                id: true,
-                clienteDocumento: true,
-                clienteNome: true,
-                itens: {
-                    select: { descricao: true, descricaoNormalizada: true, quantidade: true, valorTotal: true, estruturado: true },
+        const comRJ = filtro !== 'SP';
+        const comSP = filtro !== 'RJ' && (await prisma.notaFiscalServicoApi.count({ where: { unidade: 'SP' } })) > 0;
+        if (!comRJ && !comSP) {
+            res.json({
+                unidade: filtro, disponivel: false, fonte: 'API', unidadesSemFiscal: ['SP'],
+                motivo: 'Ainda não há NFS-e da unidade SP lidas do Conta Azul.',
+                periodo: { de: req.query.de, ate: req.query.ate }, grupo: req.query.grupo || null,
+                notasConsideradas: 0, valorTotal: 0, coberturaEstruturada: 1, servicos: [],
+            });
+            return;
+        }
+
+        type ItemComposicao = { descricao: string; descricaoNormalizada: string; quantidade: number; valorTotal: number; estruturado: boolean };
+        type NotaComposicao = { id: string; unidade: Unidade; clienteDocumento: string; clienteNome: string; itens: ItemComposicao[] };
+        const [indiceRJ, indiceSP, notasRJ, notasSP] = await Promise.all([
+            comRJ ? construirIndiceClientes('RJ') : null,
+            comSP ? construirIndiceClientes('SP') : null,
+            comRJ ? prisma.notaFiscalServico.findMany({
+                where: { dataCompetencia: { gte: de, lte: ate } },
+                select: {
+                    id: true,
+                    clienteDocumento: true,
+                    clienteNome: true,
+                    itens: {
+                        select: { descricao: true, descricaoNormalizada: true, quantidade: true, valorTotal: true, estruturado: true },
+                    },
                 },
-            },
-        });
+            }) : [],
+            comSP ? prisma.notaFiscalServicoApi.findMany({
+                where: { unidade: 'SP', status: { in: STATUS_NFSE_EMITIDA }, dataCompetencia: { gte: de, lte: ate } },
+                select: {
+                    id: true, clienteDocumento: true, clienteNome: true, valorBruto: true, valorLiquido: true,
+                    itens: { select: { descricao: true, descricaoNormalizada: true, quantidade: true, valorTotal: true } },
+                },
+            }) : [],
+        ]);
+        const notas: NotaComposicao[] = [
+            ...notasRJ.map(n => ({ ...n, unidade: 'RJ' as Unidade })),
+            ...notasSP.map(n => ({
+                id: n.id, unidade: 'SP' as Unidade, clienteDocumento: n.clienteDocumento, clienteNome: n.clienteNome,
+                itens: n.itens.length
+                    ? n.itens.map(i => ({ ...i, estruturado: true }))
+                    : [{ descricao: n.clienteNome, descricaoNormalizada: '', quantidade: 1, valorTotal: n.valorBruto ?? n.valorLiquido, estruturado: false }],
+            })),
+        ];
+        const cadastroNotaFiscal = (nota: NotaComposicao) =>
+            (nota.unidade === 'RJ' ? indiceRJ : indiceSP)?.cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome);
 
         type Agregado = { descricao: string; quantidade: number; valorTotal: number; notas: Set<string>; estruturado: boolean };
         const porServico = new Map<string, Agregado>();
@@ -451,7 +533,7 @@ export async function getComposicaoServicos(req: Request, res: Response): Promis
 
         notas.forEach(nota => {
             if (grupoFiltro) {
-                const cadastro = cadastroNotaFiscal(nota.clienteDocumento, nota.clienteNome);
+                const cadastro = cadastroNotaFiscal(nota);
                 const codigoGrupo = cadastro?.codigo?.trim() ? normalize(cadastro.codigo) : null;
                 if (codigoGrupo !== grupoFiltro) return;
             }
@@ -487,7 +569,8 @@ export async function getComposicaoServicos(req: Request, res: Response): Promis
         res.json({
             unidade: filtro,
             disponivel: true,
-            unidadesSemFiscal: filtro === 'TODAS' ? ['SP'] : [],
+            fonte: comRJ && comSP ? 'CSV+API' : comSP ? 'API' : 'CSV',
+            unidadesSemFiscal: filtro === 'TODAS' && !comSP ? ['SP'] : [],
             periodo: { de: req.query.de, ate: req.query.ate },
             grupo: req.query.grupo || null,
             notasConsideradas,

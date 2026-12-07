@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { Bar, BarChart, CartesianGrid, Legend, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
-import { AlertTriangle, ArrowDownRight, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Download, FileSpreadsheet, Loader2, RefreshCw, Search, TrendingUp, UploadCloud, UsersRound, WalletCards } from 'lucide-react';
+import { AlertTriangle, Info, ArrowDownRight, ArrowUpRight, CheckCircle2, ChevronDown, ChevronRight, Download, FileSpreadsheet, Loader2, RefreshCw, Search, TrendingUp, UploadCloud, UsersRound, WalletCards } from 'lucide-react';
 import { fmtDateLabel } from '../utils/periodPresets';
 import { usePrefersReducedMotion } from '../components/softUi';
 import { FilterBar } from '@/components/filter-bar/FilterBar';
@@ -31,7 +31,7 @@ interface Grupo {
 }
 interface VisaoClientes {
     atualizadoEm: string | null;
-    fiscal: { disponivel?: boolean; unidadesSemFiscal?: string[]; mesesImportados: string[]; mesesEsperados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; naoConciliadasNoPeriodo: number; ultimaImportacao: string | null };
+    fiscal: { disponivel?: boolean; unidadesSemFiscal?: string[]; fonte?: FonteFiscal; coberturaBruto?: { notas: number; semBruto: number }; mesesImportados: string[]; mesesEsperados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; naoConciliadasNoPeriodo: number; ultimaImportacao: string | null };
     comparacao: { de: string; ate: string; mesesEsperados: string[]; mesesImportados: string[]; mesesAusentes: string[]; notasNoPeriodo: number; faturamento: number; impostos: number };
     serieMensal: { mes: string | null; mesAnterior: string | null; atual: number | null; anterior: number | null }[];
     resumo: { cadastros: number; grupos: number; semCodigo: number; faturamentoSemCodigo: number; faturamento: number; impostos: number; recebido: number; aberto: number; titulos: number };
@@ -42,12 +42,21 @@ interface VisaoClientes {
 const liquido = (faturamento: number, impostos: number) => faturamento - impostos;
 const ticketMedio = (faturamento: number, titulos: number) => titulos > 0 ? faturamento / titulos : 0;
 
+/** De onde vem o faturamento fiscal: CSV da prefeitura (RJ), NFS-e via API do Conta Azul (SP) ou os dois (Consolidado). */
+type FonteFiscal = 'CSV' | 'API' | 'CSV+API';
+const ROTULO_FONTE: Record<FonteFiscal, string> = {
+    CSV: 'NFS-e da prefeitura (CSV)',
+    API: 'NFS-e via Conta Azul',
+    'CSV+API': 'Rio: NFS-e da prefeitura (CSV) · São Paulo: NFS-e via Conta Azul',
+};
+const fmtPctSimples = (v: number) => `${v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })}%`;
+
 interface ServicoComposicao {
     descricao: string; estruturado: boolean; quantidade: number; notas: number;
     valorTotal: number; ticketMedio: number; pctDoTotal: number;
 }
 interface ComposicaoServicos {
-    disponivel?: boolean; periodo: { de: string; ate: string }; grupo: string | null; notasConsideradas: number;
+    disponivel?: boolean; fonte?: FonteFiscal; unidadesSemFiscal?: string[]; periodo: { de: string; ate: string }; grupo: string | null; notasConsideradas: number;
     valorTotal: number; coberturaEstruturada: number; servicos: ServicoComposicao[];
 }
 
@@ -218,8 +227,17 @@ export default function Clientes() {
         rolarParaLista();
     };
 
-    // SP não tem CSV da prefeitura: sem faturamento fiscal, os avisos de "CSV faltando" não se aplicam.
+    // SP sem nenhuma NFS-e gravada: sem faturamento fiscal, os avisos de "mês faltando" não se aplicam.
     const fiscalDisponivel = dados?.fiscal.disponivel !== false;
+    // Fonte do fiscal: o backend manda; sem o campo (versão antiga), RJ = CSV.
+    const fonteFiscal: FonteFiscal = dados?.fiscal.fonte ?? 'CSV';
+    const temCsv = fonteFiscal !== 'API';
+    // SP ainda sem NFS-e no escopo (SP puro com disponivel=false, ou Consolidado só com o Rio).
+    const spSemFiscal = Boolean(dados?.fiscal.unidadesSemFiscal?.includes('SP')) || (unidade === 'SP' && !fiscalDisponivel);
+    // Notas da API sem o bruto da venda: entram pelo líquido e o bruto fica levemente subestimado.
+    const semBruto = dados?.fiscal.coberturaBruto?.semBruto ?? 0;
+    const notasApi = dados?.fiscal.coberturaBruto?.notas ?? 0;
+    const pctSemBruto = notasApi > 0 ? (semBruto / notasApi) * 100 : 0;
     // Sem nenhum CSV no período de comparação a variação seria falsa (tudo "novo").
     const comparavel = Boolean(dados?.comparacao.mesesImportados.length);
     const comparacaoParcial = comparavel && Boolean(dados?.comparacao.mesesAusentes.length);
@@ -319,7 +337,11 @@ export default function Clientes() {
 
     return <div className="clientes-page fade-in su-shell">
         <section className="clientes-intro">
-            <div><h2>Faturamento bruto por grupo</h2><p>O fechamento fiscal vem das NFS-e da prefeitura; recebido e em aberto continuam sendo atualizados pela API Conta Azul.</p></div>
+            <div><h2>Faturamento bruto por grupo</h2><p>{unidade === 'SP'
+                ? 'O faturamento vem das NFS-e emitidas no Conta Azul (lidas automaticamente a cada 2 horas); recebido e em aberto vêm dos títulos da API Conta Azul.'
+                : consolidado && !spSemFiscal
+                    ? 'O fechamento fiscal do Rio vem das NFS-e da prefeitura e o de São Paulo das NFS-e emitidas no Conta Azul; recebido e em aberto vêm da API Conta Azul.'
+                    : 'O fechamento fiscal vem das NFS-e da prefeitura; recebido e em aberto continuam sendo atualizados pela API Conta Azul.'}</p></div>
             <div className="clientes-actions">
                 <button className="clientes-btn secondary" onClick={exportar} disabled={!clientesVisiveis.length}><Download size={16} /> Exportar CSV</button>
                 <button className="clientes-btn primary" onClick={sincronizar} disabled={syncing}>
@@ -331,10 +353,10 @@ export default function Clientes() {
             </div>
         </section>
 
-        {unidade === 'SP' ? <AvisoSoRio
-            oQue="O fechamento fiscal (CSV da prefeitura)"
-            comSaoPaulo="O fechamento fiscal (CSV da prefeitura) existe só para o Rio de Janeiro. Em São Paulo o faturamento bruto fiscal fica vazio; recebido e em aberto vêm da API do Conta Azul."
-        /> : <section className="fiscal-import" aria-labelledby="fiscal-import-title">
+        {unidade === 'SP' ? (spSemFiscal ? <AvisoSoRio
+            oQue="O fechamento fiscal"
+            comSaoPaulo="Ainda não há NFS-e de São Paulo lidas do Conta Azul. O faturamento bruto fiscal fica vazio até a primeira leitura; recebido e em aberto vêm da API do Conta Azul."
+        /> : null) : <section className="fiscal-import" aria-labelledby="fiscal-import-title">
             <div className="fiscal-import-copy">
                 <span className="fiscal-icon"><FileSpreadsheet size={21} /></span>
                 <div>
@@ -390,6 +412,7 @@ export default function Clientes() {
             <section className="clientes-summary">
                 <article className="money">
                     <WalletCards size={18} /><span>Faturamento bruto fiscal</span><strong>{fmt(dados.resumo.faturamento)}</strong>
+                    {fiscalDisponivel && <small className="summary-fonte" title={`Fonte do faturamento fiscal: ${ROTULO_FONTE[fonteFiscal]}`}>{ROTULO_FONTE[fonteFiscal]}</small>}
                     <small className="summary-compare">
                         <Variacao atual={dados.resumo.faturamento} anterior={dados.comparacao.faturamento} comparavel={comparavel} />
                         {comparavel ? `vs ${fmt(dados.comparacao.faturamento)}` : 'sem dados fiscais na comparação'}
@@ -398,7 +421,7 @@ export default function Clientes() {
                 <article className="money">
                     <WalletCards size={18} /><span>Faturamento líquido fiscal</span>
                     <strong>{fmt(liquido(dados.resumo.faturamento, dados.resumo.impostos))}</strong>
-                    <small className="summary-compare">bruto − {fmt(dados.resumo.impostos)} de CSLL/IR retidos</small>
+                    <small className="summary-compare">bruto − {fmt(dados.resumo.impostos)} {fonteFiscal === 'CSV' ? 'de CSLL/IR retidos' : 'de retenções na nota'}</small>
                 </article>
                 <article>
                     <TrendingUp size={18} /><span>Variação no período</span>
@@ -410,17 +433,23 @@ export default function Clientes() {
                 <button type="button" className={`summary-action${dados.resumo.semCodigo ? ' attention' : ''}${somenteSemCodigo ? ' active' : ''}`} onClick={alternarSemCodigo} aria-pressed={somenteSemCodigo}>
                     <AlertTriangle size={18} /><span>Clientes sem código</span><strong>{fmtNumber(dados.resumo.semCodigo)}</strong><small>{fmt(dados.resumo.faturamentoSemCodigo)} no período · clique para visualizar</small>
                 </button>
-                <article><UsersRound size={18} /><span>Cobertura fiscal</span><strong>{dados.fiscal.mesesImportados.length}/{dados.fiscal.mesesEsperados.length}</strong><small>{fmtNumber(dados.resumo.titulos)} NFS-e · ticket médio {fmt(ticketMedio(dados.resumo.faturamento, dados.resumo.titulos))}</small></article>
+                <article><UsersRound size={18} /><span>{temCsv ? 'Cobertura fiscal' : 'Meses com NFS-e'}</span><strong>{dados.fiscal.mesesImportados.length}/{dados.fiscal.mesesEsperados.length}</strong><small>{fmtNumber(dados.resumo.titulos)} NFS-e · ticket médio {fmt(ticketMedio(dados.resumo.faturamento, dados.resumo.titulos))}</small></article>
             </section>
-            {consolidado && <AvisoSoRio oQue="O faturamento fiscal" comConsolidado="No Consolidado, o faturamento fiscal (bruto e líquido) é só do Rio de Janeiro — São Paulo não tem CSV da prefeitura. Recebido e em aberto somam as duas unidades." />}
+            {consolidado && spSemFiscal && <AvisoSoRio oQue="O faturamento fiscal" comConsolidado="No Consolidado, o faturamento fiscal (bruto e líquido) é só do Rio de Janeiro — ainda não há NFS-e de São Paulo lidas do Conta Azul. Recebido e em aberto somam as duas unidades." />}
             {fiscalDisponivel && dados.fiscal.mesesAusentes.length > 0 && <div className="clientes-feedback warning"><AlertTriangle size={16} />
-                <span>Faturamento parcial: faltam os CSVs de {dados.fiscal.mesesAusentes.map(fmtMes).join(', ')}. Valores líquidos da API não são somados ao bruto.</span>
+                <span>{temCsv
+                    ? <>Faturamento parcial: faltam os CSVs de {dados.fiscal.mesesAusentes.map(fmtMes).join(', ')}. Valores líquidos da API não são somados ao bruto.</>
+                    : <>Faturamento parcial: não há NFS-e lidas do Conta Azul para {dados.fiscal.mesesAusentes.map(fmtMes).join(', ')}.</>}</span>
             </div>}
             {fiscalDisponivel && !comparavel && <div className="clientes-feedback warning"><AlertTriangle size={16} />
-                <span>Não há CSV da prefeitura importado para o período de comparação ({fmtDateLabel(dados.comparacao.de)} – {fmtDateLabel(dados.comparacao.ate)}), por isso a variação não é calculada.</span>
+                <span>{temCsv ? 'Não há CSV da prefeitura importado' : 'Não há NFS-e lidas do Conta Azul'} para o período de comparação ({fmtDateLabel(dados.comparacao.de)} – {fmtDateLabel(dados.comparacao.ate)}), por isso a variação não é calculada.</span>
             </div>}
             {comparacaoParcial && <div className="clientes-feedback warning"><AlertTriangle size={16} />
-                <span>Comparação parcial: faltam os CSVs de {dados.comparacao.mesesAusentes.map(fmtMes).join(', ')} no período de comparação; a variação fica superestimada.</span>
+                <span>Comparação parcial: {temCsv ? 'faltam os CSVs de' : 'não há NFS-e lidas para'} {dados.comparacao.mesesAusentes.map(fmtMes).join(', ')} no período de comparação; a variação fica superestimada.</span>
+            </div>}
+            {fiscalDisponivel && semBruto > 0 && <div className="clientes-nota-discreta" role="note">
+                <Info size={14} aria-hidden />
+                <span>{fmtPctSimples(pctSemBruto)} das NFS-e de São Paulo ({fmtNumber(semBruto)} de {fmtNumber(notasApi)}) vieram sem o valor bruto da venda; nelas foi usado o valor líquido, então o bruto fica levemente subestimado.</span>
             </div>}
             {dados.fiscal.naoConciliadasNoPeriodo > 0 && <div className="clientes-feedback warning"><AlertTriangle size={16} /> {dados.fiscal.naoConciliadasNoPeriodo} nota(s) não foram vinculadas a um cadastro do Conta Azul pelo CNPJ. Elas continuam incluídas no faturamento.</div>}
 
@@ -543,11 +572,11 @@ export default function Clientes() {
                             .map(codigo => <option key={codigo} value={codigo}>{codigo}</option>)}
                     </select>
                 </header>
-                <AvisoSoRio
+                {(composicao?.disponivel === false || composicao?.unidadesSemFiscal?.includes('SP')) && <AvisoSoRio
                     oQue="A composição de vendas por serviço"
-                    comSaoPaulo="A composição de vendas por serviço vem da discriminação das NFS-e da prefeitura, que existe só para o Rio de Janeiro."
-                    comConsolidado="No Consolidado, a composição de vendas por serviço é só do Rio de Janeiro (vem das NFS-e da prefeitura)."
-                />
+                    comSaoPaulo="Ainda não há NFS-e de São Paulo lidas do Conta Azul, por isso a composição de vendas por serviço fica vazia."
+                    comConsolidado="No Consolidado, a composição de vendas por serviço é só do Rio de Janeiro — ainda não há NFS-e de São Paulo lidas do Conta Azul."
+                />}
                 {composicao?.disponivel === false ? null
                     : carregandoComposicao || !composicao
                     ? <div className="clientes-empty small"><Loader2 size={18} className="animate-spin" /> Carregando composição…</div>
@@ -569,7 +598,7 @@ export default function Clientes() {
                                 </div>)}
                             </div>
                             <div className="bridge-total">
-                                <span>{composicao.servicos.length > 30 ? `Exibindo os 30 maiores de ${composicao.servicos.length} serviços` : `${composicao.servicos.length} serviço(s)`} · {fmtNumber(composicao.notasConsideradas)} nota(s)</span>
+                                <span>{composicao.servicos.length > 30 ? `Exibindo os 30 maiores de ${composicao.servicos.length} serviços` : `${composicao.servicos.length} serviço(s)`} · {fmtNumber(composicao.notasConsideradas)} nota(s){composicao.fonte && composicao.fonte !== 'CSV' ? ` · ${ROTULO_FONTE[composicao.fonte]}` : ''}</span>
                                 <strong>{fmt(composicao.valorTotal)}</strong>
                             </div>
                         </>}

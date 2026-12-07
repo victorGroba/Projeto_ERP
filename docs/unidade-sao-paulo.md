@@ -103,3 +103,38 @@ que entra na tela toda e depois sai: um avião saindo de um estado para o outro 
   Nada de cor de sinal (success/danger) na animação.
 - Pronto quando: build ok; GIF ou sequência de prints (início, meio, fim) de RJ→SP e SP→RJ em
   `docs/unidade-sao-paulo-etapa3/animacao/`; relatório curto no fim de `docs/unidade-sao-paulo-etapa3-relatorio.md`.
+
+## Etapa 4 — faturamento de SP em Clientes & Grupos (Rebar + Lumen)
+
+Investigado em 07/12/2026 na conta de SP:
+- `GET /v1/notas-fiscais-servico/{id}` **não existe** (404). Mas cada nota da listagem traz `id_venda`.
+- `GET /v1/venda/{id_venda}` (`getVendaById`) → `venda.composicao_valor.valor_bruto` (+ `desconto`, `impostos`, `valor_liquido`).
+- `GET /v1/venda/{id_venda}/itens` → itens `{ nome, descricao, tipo: "SERVICO", quantidade, valor }`.
+- Nov/2026 inteiro (69 notas EMITIDAS de SP, todas com `id_venda`): `valor_total_nfse` == `valor_bruto` da venda em 69 de 69 (R$ 51.235,51 nos dois). Em SP as notas não têm retenção — o valor da nota já é o bruto. Manter o enriquecimento mesmo assim (itens para a composição e proteção se um dia houver retenção).
+
+### Backend (Rebar)
+- `NotaFiscalServicoApi` ganha `idVenda String?`, `valorBruto Float?` e `enriquecidaEm DateTime?`; novo model
+  `ItemNotaFiscalApi` (notaId → NotaFiscalServicoApi, cascade; descricao, descricaoNormalizada — mesma normalização
+  do `ItemNotaFiscal`; quantidade, valorUnitario, valorTotal). Só colunas/tabelas novas (db push sem perda).
+- Enriquecimento **só SP** (RJ segue o CSV): no sync de NFS-e, para cada nota EMITIDA de SP com `id_venda` ainda não
+  enriquecida, buscar venda + itens e gravar `valorBruto` e os itens. Respeitar rate limit (pausa ~300 ms, retry de 429
+  já existe) e a trava `comTravaDeSync`.
+- **Histórico de SP**: o sync normal relê 75 dias. Criar um comando/rotina única para carregar as NFS-e de SP desde
+  2025-01-01 (janelas de 15 dias) + enriquecimento, para a comparação ano a ano funcionar. Rodar em segundo plano.
+- `GET /api/clientes?unidade=SP`: faturamento por cliente a partir das NFS-e de SP (EMITIDA, por competência):
+  **bruto** = `valorBruto` (se ausente, `valorLiquido` e contar a nota como "sem bruto" num campo de cobertura),
+  **líquido** = `valorLiquido` da nota, impostos = bruto − líquido. Cliente resolvido pelo cadastro de SP (documento →
+  ClienteContaAzul SP; sem `codigo`, cada cliente é o próprio grupo). Mesmo formato de resposta que o RJ hoje
+  (`fiscal.disponivel=true` para SP, com `fonte: 'API'`).
+- `GET /api/clientes/servicos?unidade=SP`: composição de vendas a partir de `ItemNotaFiscalApi`.
+- `TODAS`: soma bruto do CSV (RJ) + bruto da API (SP) — os dois são bruto fiscal, pode somar; líquido idem.
+  Remover `unidadesSemFiscal: ['SP']` quando SP tiver dados.
+- CRM continua só RJ. Nada muda para `unidade=RJ`.
+
+### Frontend (Lumen)
+- Remover os avisos "só Rio" de faturamento/composição em Clientes & Grupos quando o backend mandar
+  `fiscal.disponivel=true` para SP/Consolidado; mostrar a fonte discretamente ("NFS-e via Conta Azul" em SP).
+- Se houver notas sem bruto (cobertura < 100%), aviso discreto com a porcentagem.
+- Pronto quando: build ok; prints de Clientes & Grupos em SP e Consolidado (mock); relatório curto.
+
+Sem commit/deploy. Relatórios em `docs/unidade-sao-paulo-etapa4-relatorio.md` (uma seção por agente).

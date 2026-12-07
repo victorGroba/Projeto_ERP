@@ -6,6 +6,20 @@ import axios from 'axios';
 
 const MOCK_FLAG = '__mockShortCircuit';
 
+// Etapa 4 (SP com faturamento via NFS-e da API). `?semFiscalSP=1` simula SP ainda
+// sem nenhuma NFS-e gravada (volta ao comportamento anterior: disponivel=false).
+function fiscalMockDaUnidade() {
+    const unidade = localStorage.getItem('ca-bi:unidade') || 'RJ';
+    const semSP = new URLSearchParams(window.location.search).get('semFiscalSP') === '1';
+    if (unidade === 'SP') return semSP
+        ? { unidade, disponivel: false, fonte: 'API', unidadesSemFiscal: ['SP'], coberturaBruto: { notas: 0, semBruto: 0 } }
+        : { unidade, disponivel: true, fonte: 'API', unidadesSemFiscal: [], coberturaBruto: { notas: 187, semBruto: 6 } };
+    if (unidade === 'TODAS') return semSP
+        ? { unidade, disponivel: true, fonte: 'CSV', unidadesSemFiscal: ['SP'], coberturaBruto: { notas: 0, semBruto: 0 } }
+        : { unidade, disponivel: true, fonte: 'CSV+API', unidadesSemFiscal: [], coberturaBruto: { notas: 187, semBruto: 6 } };
+    return { unidade, disponivel: true, fonte: 'CSV', unidadesSemFiscal: [], coberturaBruto: { notas: 0, semBruto: 0 } };
+}
+
 function matchMock(url: string): any | null {
     if (url.includes('/api/dashboard/inadimplencia/aging')) {
         return {
@@ -268,7 +282,12 @@ function matchMock(url: string): any | null {
             { descricao: 'Análise de Efluente Industrial', estruturado: true, quantidade: 64, notas: 58, valorTotal: 94000, ticketMedio: 1469, pctDoTotal: 0.14 },
             { descricao: 'Não classificado', estruturado: false, quantidade: 0, notas: 42, valorTotal: 52000, ticketMedio: 1238, pctDoTotal: 0.08 },
         ];
+        const f = fiscalMockDaUnidade();
+        if (f.unidade === 'SP' && !f.disponivel) {
+            return { unidade: 'SP', disponivel: false, fonte: 'API', unidadesSemFiscal: ['SP'], periodo: { de: '2026-01-01', ate: '2026-10-13' }, grupo: null, notasConsideradas: 0, valorTotal: 0, coberturaEstruturada: 1, servicos: [] };
+        }
         return {
+            unidade: f.unidade, disponivel: true, fonte: f.fonte, unidadesSemFiscal: f.unidadesSemFiscal,
             periodo: { de: '2026-01-01', ate: '2026-10-13' }, grupo: null,
             notasConsideradas: servicos.reduce((s, x) => s + x.notas, 0),
             valorTotal: servicos.reduce((s, x) => s + x.valorTotal, 0),
@@ -322,6 +341,12 @@ function matchMock(url: string): any | null {
             grupo('GRP-006', [cliente('Clínica Vale Verde', 0, 24000, 0, 6, 'Valinhos', 'SP')]),
             grupo('GRP-007', [cliente('Drogaria Bem Estar', 15000, 15200, 4, 4, 'Campinas', 'SP')]),
         ];
+        const gruposDaUnidade: any[] = localStorage.getItem('ca-bi:unidade') === 'TODAS'
+                ? grupos.map((g, i) => ({ ...g, unidade: i % 3 === 1 ? 'SP' : 'RJ', codigo: i % 3 === 1 ? null : g.codigo }))
+                : localStorage.getItem('ca-bi:unidade') === 'SP'
+                    // SP: cadastro sem código de grupo — cada cliente é o próprio grupo.
+                    ? grupos.flatMap(g => g.clientes.map(c => grupo(null, [c]))).map(g => ({ ...g, unidade: 'SP' }))
+                    : grupos;
         const somaGrupos = (campo: 'faturamento' | 'recebido' | 'aberto' | 'titulos' | 'impostos') => grupos.reduce((s, g) => s + g[campo], 0);
         const faturamentoAnteriorTotal = grupos.reduce((s, g) => s + g.faturamentoAnterior, 0);
         const impostosAnteriorTotal = grupos.reduce((s, g) => s + g.impostosAnterior, 0);
@@ -331,7 +356,10 @@ function matchMock(url: string): any | null {
         const serieAnterior = [81000, 79000, 86000, 90000, 93000, 97000, 88000, 91000, 99000, 104000];
         return {
             atualizadoEm: new Date(Date.now() - 3 * 3600_000).toISOString(),
+            unidade: fiscalMockDaUnidade().unidade,
             fiscal: {
+                disponivel: fiscalMockDaUnidade().disponivel, fonte: fiscalMockDaUnidade().fonte,
+                unidadesSemFiscal: fiscalMockDaUnidade().unidadesSemFiscal, coberturaBruto: fiscalMockDaUnidade().coberturaBruto,
                 mesesImportados: meses2026, mesesEsperados: meses2026, mesesAusentes: [],
                 notasNoPeriodo: somaGrupos('titulos'), naoConciliadasNoPeriodo: 4,
                 ultimaImportacao: new Date(Date.now() - 5 * 86_400_000).toISOString(),
@@ -344,15 +372,13 @@ function matchMock(url: string): any | null {
             serieMensal: meses2026.map((mes, i) => ({ mes, mesAnterior: meses2025[i], atual: serieAtual[i], anterior: serieAnterior[i] })),
             resumo: {
                 cadastros: grupos.reduce((s, g) => s + g.clientes.length, 0), grupos: grupos.length,
-                semCodigo: grupos.filter(g => !g.codigo).length,
-                faturamentoSemCodigo: grupos.filter(g => !g.codigo).reduce((s, g) => s + g.faturamento, 0),
+                semCodigo: gruposDaUnidade.filter(g => !g.codigo).length,
+                faturamentoSemCodigo: gruposDaUnidade.filter(g => !g.codigo).reduce((s, g) => s + g.faturamento, 0),
                 faturamento: somaGrupos('faturamento'), impostos: somaGrupos('impostos'),
                 recebido: somaGrupos('recebido'), aberto: somaGrupos('aberto'), titulos: somaGrupos('titulos'),
             },
             // Simula a tag de unidade do Consolidado (seletor RJ/SP/Consolidado).
-            grupos: localStorage.getItem('ca-bi:unidade') === 'TODAS'
-                ? grupos.map((g, i) => ({ ...g, unidade: i % 3 === 1 ? 'SP' : 'RJ' }))
-                : grupos,
+            grupos: gruposDaUnidade,
         };
     }
     if (url.includes('/api/dashboard/despesas/agrupado')) {
