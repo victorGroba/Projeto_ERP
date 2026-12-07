@@ -43,7 +43,7 @@ Dashboard financeiro/BI para o laboratório Mattos & Mattos (LabMattos), consumi
 - SP não usa CSV da prefeitura; CSV/fiscal, CRM, custeio e destinações do Relatório Anual seguem só RJ.
 - Frontend: seletor global em `UnidadeContext.tsx` (localStorage, padrão RJ; interceptor do axios só em GET `/api/dashboard/*` e `/api/clientes*`) + animação de voo `UnidadeVoo.tsx`.
 - Cadastro de SP (04/12/2026): 541 clientes, **nenhum com código de grupo** — em SP, Clientes & Grupos não agrupa até o cadastro do Conta Azul de SP ganhar códigos.
-- Pendente (etapa 4): Clientes & Grupos de SP com faturamento das NFS-e da API (líquido; verificar se o detalhe da nota traz bruto/CSLL/IR).
+- Faturamento de SP (etapa 4, 07/12/2026): NFS-e da API enriquecidas com a venda (`GET /v1/venda/{id_venda}` → `composicao_valor.valor_bruto`; `/venda/{id}/itens` → composição por serviço). Não existe detalhe de NFS-e na API (404). Em SP a nota não tem retenção: `valor_total_nfse` == bruto da venda (1.330 de 1.330 notas desde 2025). Enriquecimento só SP, no sync de 2h (até 300 vendas/rodada); histórico carregado desde 2025-01-01 via `POST /api/etl/sync/nfse-historico`. Consolidado = bruto do CSV (RJ) + bruto da API (SP). Status contados como faturamento: `EMITIDA`, `CORRIGIDA_SUCESSO`.
 
 ## Integração com o CRM (leitura)
 - `GET /api/integracao/crm/faturamento?desde=AAAA-MM-DD` entrega o cadastro do Conta Azul (com `codigo` de grupo) e as NFS-e para a conferência "executado no Allims × faturado" do CRM do Laboratório Mattos & Mattos (`~/projetos/CRM/Projeto_GTS_CRM`, módulo Faturamento). Só leitura.
