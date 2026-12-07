@@ -545,6 +545,80 @@ function matchFetchMock(pathname: string): any | null {
     return null;
 }
 
+// ── Cadastro de clientes (contrato em docs/cadastro-clientes.md) ───────────
+// Gerado de forma determinística: RJ ~1.580 e SP 541 cadastros, com uma parte
+// sem endereço/sem CNPJ para exercitar os contadores. `?mock=1&cadastroVazio=1`
+// simula o estado sem cadastro sincronizado.
+function rng(seed: number) {
+    return () => { seed = (seed * 1664525 + 1013904223) % 4294967296; return seed / 4294967296; };
+}
+const PREFIXOS = ['Clínica', 'Hospital', 'Laboratório', 'Indústria', 'Condomínio', 'Restaurante', 'Hotel', 'Escola', 'Supermercado', 'Construtora', 'Transportadora', 'Farmácia'];
+const NOMES = ['Santa Clara', 'Vale Verde', 'Bom Jesus', 'Atlântico', 'Horizonte', 'Boa Vista', 'Nova Era', 'Primavera', 'Aurora', 'Estrela do Mar', 'Pedra Branca', 'Serra Azul', 'Jardim Botânico', 'Ipiranga', 'Bandeirantes', 'Guanabara', 'Paulista', 'Tijuca', 'Lapa', 'Mooca'];
+const SUFIXOS = ['Ltda.', 'S.A.', 'Eireli', 'ME', 'Comércio Ltda.'];
+const PF = ['Ana Souza', 'Carlos Lima', 'Mariana Rocha', 'João Pereira', 'Fernanda Alves', 'Ricardo Gomes', 'Patrícia Nunes', 'Bruno Carvalho'];
+const RUAS = ['Rua das Laranjeiras', 'Av. Brasil', 'Rua Voluntários da Pátria', 'Av. Rio Branco', 'Rua Augusta', 'Av. Paulista', 'Rua da Consolação', 'Estrada do Galeão', 'Rua São Clemente', 'Av. das Américas'];
+const BAIRROS = ['Centro', 'Botafogo', 'Tijuca', 'Barra da Tijuca', 'Bela Vista', 'Pinheiros', 'Moema', 'Méier', 'Jardins', 'Copacabana'];
+const CIDADES: Record<'RJ' | 'SP', Array<[string, string]>> = {
+    RJ: [['Rio de Janeiro', 'RJ'], ['Rio de Janeiro', 'RJ'], ['Rio de Janeiro', 'RJ'], ['Niterói', 'RJ'], ['Duque de Caxias', 'RJ'], ['Nova Iguaçu', 'RJ'], ['Petrópolis', 'RJ'], ['Macaé', 'RJ'], ['Juiz de Fora', 'MG'], ['Vitória', 'ES']],
+    SP: [['São Paulo', 'SP'], ['São Paulo', 'SP'], ['São Paulo', 'SP'], ['Guarulhos', 'SP'], ['Campinas', 'SP'], ['Santo André', 'SP'], ['Osasco', 'SP'], ['Santos', 'SP'], ['Curitiba', 'PR']],
+};
+function pad(n: number, w: number) { return String(n).padStart(w, '0'); }
+function gerarCadastro(unidade: 'RJ' | 'SP', qtd: number) {
+    const r = rng(unidade === 'RJ' ? 42 : 7);
+    const pick = <T,>(arr: T[]) => arr[Math.floor(r() * arr.length)];
+    const lista = [];
+    for (let i = 0; i < qtd; i++) {
+        const pf = r() < 0.12;
+        const nome = pf ? `${pick(PF)} ${i}` : `${pick(PREFIXOS)} ${pick(NOMES)}${r() < 0.3 ? ` ${pick(BAIRROS)}` : ''}`;
+        const semDoc = r() < (unidade === 'SP' ? 0.06 : 0.03);
+        const semEnd = r() < (unidade === 'SP' ? 0.22 : 0.09);
+        const parcial = semEnd && r() < 0.5; // tem rua mas falta CEP
+        const [cidade, uf] = pick(CIDADES[unidade]);
+        const documento = semDoc ? null : pf
+            ? `${pad(Math.floor(r() * 1000), 3)}.${pad(Math.floor(r() * 1000), 3)}.${pad(Math.floor(r() * 1000), 3)}-${pad(Math.floor(r() * 100), 2)}`
+            : `${pad(Math.floor(r() * 100), 2)}.${pad(Math.floor(r() * 1000), 3)}.${pad(Math.floor(r() * 1000), 3)}/0001-${pad(Math.floor(r() * 100), 2)}`;
+        const slug = nome.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z]+/g, '');
+        lista.push({
+            id: `${unidade.toLowerCase()}-cli-${i}`, unidade, codigo: unidade === 'RJ' && r() < 0.4 ? `G${pad(Math.floor(r() * 300), 3)}` : null,
+            nome, nomeEmpresa: pf ? null : `${nome} ${pick(SUFIXOS)}`, documento, tipoPessoa: pf ? 'Física' : 'Jurídica',
+            logradouro: semEnd && !parcial ? null : pick(RUAS), numero: semEnd && !parcial ? null : String(Math.floor(r() * 2000) + 1),
+            complemento: !semEnd && r() < 0.25 ? `Sala ${Math.floor(r() * 900) + 100}` : null,
+            bairro: semEnd && !parcial ? null : pick(BAIRROS), cidade: semEnd && !parcial && r() < 0.5 ? null : cidade, uf: semEnd && !parcial && r() < 0.5 ? null : uf,
+            cep: semEnd ? null : `${pad(Math.floor(r() * 100000), 5)}-${pad(Math.floor(r() * 1000), 3)}`,
+            email: r() < 0.85 ? `contato@${slug.slice(0, 18)}.com.br` : null,
+            telefone: r() < 0.8 ? `(${unidade === 'RJ' ? '21' : '11'}) ${r() < 0.5 ? '9' : ''}${pad(Math.floor(r() * 10000), 4)}-${pad(Math.floor(r() * 10000), 4)}` : null,
+            ativo: r() > 0.07, semEndereco: semEnd, semDocumento: semDoc,
+        });
+    }
+    return lista.sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'));
+}
+let CADASTRO_CACHE: Record<'RJ' | 'SP', any[]> | null = null;
+function cadastroDe(unidade: string) {
+    if (!CADASTRO_CACHE) CADASTRO_CACHE = { RJ: gerarCadastro('RJ', 1582), SP: gerarCadastro('SP', 541) };
+    const vazio = new URLSearchParams(window.location.search).get('cadastroVazio') === '1';
+    const clientes = vazio ? [] : unidade === 'TODAS'
+        ? [...CADASTRO_CACHE.RJ, ...CADASTRO_CACHE.SP].sort((a, b) => a.nome.localeCompare(b.nome, 'pt-BR'))
+        : CADASTRO_CACHE[unidade === 'SP' ? 'SP' : 'RJ'];
+    return {
+        unidade, sincronizadoEm: vazio ? null : (unidade === 'SP' ? '2026-12-07T13:42:00.000Z' : '2026-12-07T14:05:00.000Z'),
+        total: clientes.length, clientes,
+    };
+}
+function matchCadastroMock(config: { url?: string; params?: any }): { data: any; headers?: Record<string, string> } | null {
+    const url = config.url || '';
+    if (!url.includes('/api/clientes/cadastro')) return null;
+    const unidade = config.params?.unidade || localStorage.getItem('ca-bi:unidade') || 'RJ';
+    if (url.includes('/exportar')) {
+        const hoje = new Date().toISOString().slice(0, 10);
+        const linhas = cadastroDe(unidade).clientes.map((c: any) => [c.unidade, c.nome, c.documento ?? ''].join(';'));
+        return {
+            data: new Blob(['Unidade;Nome;CNPJ/CPF\n' + linhas.join('\n')], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+            headers: { 'content-disposition': `attachment; filename="clientes-${unidade}-${hoje}.xlsx"` },
+        };
+    }
+    return { data: cadastroDe(unidade) };
+}
+
 const fetchOriginal = window.fetch.bind(window);
 window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -560,6 +634,14 @@ window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
 };
 
 axios.interceptors.request.use(config => {
+    const cadastro = matchCadastroMock(config);
+    if (cadastro) {
+        const err: any = new Error('mock-short-circuit');
+        err[MOCK_FLAG] = cadastro.data;
+        err.__mockHeaders = cadastro.headers;
+        err.config = config;
+        throw err;
+    }
     const mock = matchMock(config.url || '');
     if (mock) {
         const err: any = new Error('mock-short-circuit');
@@ -571,7 +653,7 @@ axios.interceptors.request.use(config => {
 
 axios.interceptors.response.use(undefined, err => {
     if (err && err[MOCK_FLAG]) {
-        return Promise.resolve({ data: err[MOCK_FLAG], status: 200, statusText: 'OK (mock)', headers: {}, config: err.config ?? {} });
+        return Promise.resolve({ data: err[MOCK_FLAG], status: 200, statusText: 'OK (mock)', headers: err.__mockHeaders ?? {}, config: err.config ?? {} });
     }
     return Promise.reject(err);
 });

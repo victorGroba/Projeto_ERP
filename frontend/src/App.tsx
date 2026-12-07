@@ -19,11 +19,12 @@ import ResultadosDiretoria from './pages/ResultadosDiretoria';
 import Indices from './pages/Indices';
 import RelatorioAnual from './pages/RelatorioAnual';
 import Clientes from './pages/Clientes';
+import CadastroClientes from './pages/CadastroClientes';
 import CustosLaboratorio from './pages/custos/CustosLaboratorio';
 import {
     LayoutDashboard, AlertTriangle, TrendingDown,
     LogOut, UploadCloud, LineChart, Settings, BookOpen,
-    PanelLeftClose, PanelLeftOpen, Plug, History, Presentation, Gauge, FileText, UsersRound, FlaskConical
+    PanelLeftClose, PanelLeftOpen, Plug, History, Presentation, Gauge, FileText, UsersRound, FlaskConical, Contact
 } from 'lucide-react';
 import './index.css';
 
@@ -38,6 +39,7 @@ const NAV_ITEMS = [
     { to: '/indices',       label: 'Índices Gerenciais', Icon: Gauge },
     { to: '/relatorio',     label: 'Relatório Anual',   Icon: FileText },
     { to: '/clientes',      label: 'Clientes & Grupos', Icon: UsersRound },
+    { to: '/cadastro-clientes', label: 'Cadastro de clientes', Icon: Contact },
     { to: '/evolucao',      label: 'Análise Avançada', Icon: LineChart },
     { to: '/api-conta-azul', label: 'API',              Icon: Plug },
     { to: '/importacao',    label: 'Importação CSV',   Icon: UploadCloud },
@@ -55,6 +57,7 @@ const PAGE_TITLES: Record<string, string> = {
     '/indices':        'Índices Gerenciais',
     '/relatorio':      'Relatório Anual',
     '/clientes':       'Clientes & Grupos',
+    '/cadastro-clientes': 'Cadastro de clientes',
     '/evolucao':       'Análise Avançada',
     '/api-conta-azul': 'Indicadores via API',
     '/importacao':     'Sincronização',
@@ -174,6 +177,7 @@ function App() {
                             <Route path="/indices"      element={<Indices />} />
                             <Route path="/relatorio"    element={<RelatorioAnual />} />
                             <Route path="/clientes"     element={<Clientes />} />
+                            <Route path="/cadastro-clientes" element={<CadastroClientes />} />
                             <Route path="/evolucao"       element={<EvolucaoMensal />} />
                             <Route path="/api-conta-azul" element={<ApiContaAzul />} />
                             <Route path="/configuracoes" element={<Configuracoes />} />

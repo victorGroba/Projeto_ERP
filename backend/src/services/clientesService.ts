@@ -31,6 +31,11 @@ function mapPessoa(item: any, unidade: Unidade) {
         email: optionalString(item.email),
         telefoneCelular: optionalString(item.telefone_celular || item.telefone),
         telefoneComercial: optionalString(item.telefone_comercial),
+        logradouro: optionalString(endereco.logradouro),
+        numero: optionalString(endereco.numero),
+        complemento: optionalString(endereco.complemento),
+        bairro: optionalString(endereco.bairro),
+        cep: optionalString(endereco.cep),
         cidade: optionalString(endereco.cidade),
         uf: optionalString(endereco.uf || endereco.estado),
         tipoPessoa: optionalString(item.tipo_pessoa),
@@ -75,14 +80,16 @@ export async function sincronizarClientes(
         pagina++;
     }
 
-    // A listagem de Pessoas pode devolver apenas o resumo, sem o campo `codigo`.
-    // Nesses casos buscamos o detalhe, onde a API documenta e retorna esse campo.
-    // A pausa mantém a rotina abaixo do limite de 10 requisições por segundo.
+    // A listagem de Pessoas devolve só o resumo: sem endereço (conferido em
+    // 07/12/2026, mesmo com `comEndereco`) e às vezes sem `codigo`. O detalhe
+    // traz os dois, então buscamos o detalhe de TODOS os clientes.
+    // A pausa mantém a rotina abaixo do limite de 10 requisições por segundo;
+    // 429/5xx já são retentados em getWithRetry.
     const pessoasCompletas: any[] = [];
     onProgress?.(0, pessoas.length);
     for (const pessoa of pessoas) {
         const resumo = mapPessoa(pessoa, unidade);
-        if (!resumo || resumo.codigo) {
+        if (!resumo) {
             pessoasCompletas.push(pessoa);
             onProgress?.(pessoasCompletas.length, pessoas.length);
             continue;

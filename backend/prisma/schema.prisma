@@ -80,6 +80,12 @@ model ClienteContaAzul {
   email             String?
   telefoneCelular   String?
   telefoneComercial String?
+  // Endereco vem do detalhe GET /v1/pessoas/{id} (enderecos[0]); a listagem nao traz.
+  logradouro        String?
+  numero            String?
+  complemento       String?
+  bairro            String?
+  cep               String?
   cidade            String?
   uf                String?
   tipoPessoa        String?
